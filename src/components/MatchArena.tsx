@@ -26,6 +26,7 @@ import { useFullscreen } from '../hooks/useFullscreen';
 import { VoiceChatManager, multiplayerClient } from '../services/multiplayer';
 import type {
   BallGroup,
+  CampaignStage,
   ChatMessage,
   GameMode,
   MultiplayerRoomState,
@@ -43,6 +44,8 @@ export interface MatchResultSummary {
   durationSec: number;
   usedSpinShot: boolean;
   breakPot: boolean;
+  campaignStageNumber?: number;
+  rewardCoins?: number;
 }
 
 interface MatchArenaProps {
@@ -50,6 +53,8 @@ interface MatchArenaProps {
   prefs: UserPreferences;
   mode: GameMode;
   room: MultiplayerRoomState | null;
+  campaignStage?: CampaignStage | null;
+  onAdvanceCampaignStage?: (nextStageNumber: number) => void;
   onUpdatePrefs: (next: UserPreferences) => void;
   onMatchFinished: (result: MatchResultSummary) => void;
   onExit: () => void;
@@ -60,6 +65,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   prefs,
   mode,
   room: initialRoom,
+  campaignStage,
+  onAdvanceCampaignStage,
   onUpdatePrefs,
   onMatchFinished,
   onExit,
@@ -74,17 +81,30 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
   const opponentInfo = room?.players.find((p) => p.uid !== profile.uid) || null;
   const botName =
-    mode === 'bot_easy'
-      ? 'Bot Iniciante'
-      : mode === 'bot_medium'
-        ? 'Bot Profissional'
-        : mode === 'tournament'
-          ? 'Desafiante Copa'
-          : 'Bot Grão-Mestre';
+    mode === 'campaign' && campaignStage
+      ? campaignStage.opponentName
+      : mode === 'bot_easy'
+        ? 'Bot Iniciante'
+        : mode === 'bot_medium'
+          ? 'Bot Profissional'
+          : mode === 'tournament'
+            ? 'Desafiante Copa'
+            : 'Bot Grão-Mestre';
   const botElo =
-    mode === 'bot_easy' ? 850 : mode === 'bot_medium' ? 1200 : mode === 'tournament' ? 1550 : 1750;
+    mode === 'campaign' && campaignStage
+      ? campaignStage.opponentElo
+      : mode === 'bot_easy'
+        ? 850
+        : mode === 'bot_medium'
+          ? 1200
+          : mode === 'tournament'
+            ? 1550
+            : 1750;
 
-  const activeTable = getTableById(room?.tableId || profile.equippedTableId);
+  const activeTable = getTableById(
+    room?.tableId ||
+      (mode === 'campaign' && campaignStage ? campaignStage.tableId : profile.equippedTableId),
+  );
   const activeCue = getCueById(profile.equippedCueId);
 
   const [isMyTurn, setIsMyTurn] = useState<boolean>(() => {
@@ -154,7 +174,16 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   const finishMatch = (won: boolean, reason: string) => {
     if (stateRef.current.matchEnded) return;
     stateRef.current.matchEnded = true;
+    audioEngine.playMatchEnd(won);
     setStatusBanner(reason);
+    const rewardCoins =
+      mode === 'campaign' && campaignStage
+        ? won
+          ? campaignStage.rewardCoins
+          : 45
+        : won
+          ? 180
+          : 45;
     const summary: MatchResultSummary = {
       mode,
       opponentName: opponentInfo?.displayName || botName,
@@ -165,6 +194,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       durationSec: Math.max(10, Math.round((Date.now() - stateRef.current.startTime) / 1000)),
       usedSpinShot: stateRef.current.usedSpinShot,
       breakPot: stateRef.current.breakPot,
+      campaignStageNumber: mode === 'campaign' && campaignStage ? campaignStage.stage : undefined,
+      rewardCoins,
     };
     setMatchResult(summary);
     onMatchFinished(summary);
@@ -284,7 +315,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         setBallInHand(nextBallInHand);
 
         const banner = outcome.foul
-          ? `${outcome.foulReason} · ${nextIsMyTurn ? 'Posicione a branca' : 'Vez do oponente'}`
+          ? `${outcome.foulReason} · ${nextIsMyTurn ? 'Sua vez' : 'Vez do oponente'}`
           : outcome.continueTurn
             ? nextIsMyTurn
               ? 'Continua jogando'
@@ -293,6 +324,11 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
               ? 'Sua vez'
               : `Vez de ${opponentInfo?.displayName || botName}`;
         setStatusBanner(banner);
+        if (outcome.foul) {
+          audioEngine.playFoul();
+        } else if (nextIsMyTurn && !st.isMyTurn) {
+          audioEngine.playTurnReady();
+        }
 
         scene.setTurnState(nextIsMyTurn, nextIsMyTurn && nextBallInHand, false);
 
@@ -361,12 +397,15 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       if (!scene || stateRef.current.matchEnded) return;
       const diff =
         mode === 'bot_easy' ? 'easy' : mode === 'bot_medium' ? 'medium' : 'hard';
+      const skillOverride =
+        mode === 'campaign' && campaignStage ? campaignStage.skillLevel : undefined;
       const decision = computeBotShot(
         scene.getBalls(),
         stateRef.current.oppGroup,
         diff,
         stateRef.current.ballInHand,
         stateRef.current.isBreakShot,
+        skillOverride,
       );
 
       if (decision.placeCue) {
@@ -383,7 +422,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
     }, 950);
 
     return () => clearTimeout(timer);
-  }, [isOnline, isMyTurn, isShotInProgress, matchResult, mode]);
+  }, [isOnline, isMyTurn, isShotInProgress, matchResult, mode, campaignStage]);
 
   // Multiplayer & WebRTC signaling
   useEffect(() => {
@@ -427,6 +466,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
             nextRoom.winnerUid === profile.uid,
             nextRoom.winnerUid === profile.uid ? 'Você venceu a partida!' : 'Adversário venceu a partida.',
           );
+        } else if (myTurnNow) {
+          audioEngine.playTurnReady();
         }
       },
       onOpponentLeft: ({ winnerUid, room: nextRoom }) => {
@@ -517,16 +558,24 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       <span
         key={id}
         title={`Bola ${id}`}
-        className="relative w-4 h-4 rounded-full flex items-center justify-center border border-black/40 shadow-sm shrink-0 overflow-hidden"
+        className="relative w-4 h-4 rounded-full flex items-center justify-center border border-black/50 shadow-sm shrink-0 overflow-hidden"
         style={{
           background: isStripe
-            ? `linear-gradient(180deg, #F8FAFC 0%, #F8FAFC 22%, ${color} 22%, ${color} 78%, #F8FAFC 78%, #F8FAFC 100%)`
+            ? `linear-gradient(180deg, #FAF7EE 0%, #FAF7EE 22%, ${color} 22%, ${color} 78%, #FAF7EE 78%, #FAF7EE 100%)`
             : color,
         }}
       >
-        <span className="w-2.5 h-2.5 rounded-full bg-white flex items-center justify-center text-[8px] font-bold font-mono-num text-[#090D16] leading-none">
+        <span className="w-2.5 h-2.5 rounded-full bg-[#FFFDF8] flex items-center justify-center text-[8px] font-bold font-mono-num text-[#090D16] leading-none shadow-xs">
           {id}
         </span>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-full"
+          style={{
+            background:
+              'radial-gradient(circle at 30% 25%, rgba(255,255,255,0.48) 0%, rgba(255,255,255,0) 48%), radial-gradient(circle at 50% 80%, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0) 60%)',
+          }}
+        />
       </span>
     );
   };
@@ -578,7 +627,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
       {/* Minimal Top HUD: Left Score Strip + Right Compact Controls */}
       <header className="absolute top-3 left-4 right-4 z-10 pointer-events-none flex items-start justify-between gap-4">
-        <div className="pointer-events-auto flex items-center gap-3 bg-black/45 backdrop-blur-sm border border-white/10 rounded-xl px-3.5 py-2">
+        <div className="pointer-events-auto flex items-center gap-3 bg-[#0B0E11]/82 border border-white/10 rounded-xl px-3.5 py-2">
           <div className="flex items-center gap-2">
             <div>
               <div className={`text-xs font-semibold leading-tight ${isMyTurn ? 'text-[#D4A843]' : 'text-white'}`}>
@@ -591,6 +640,9 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
             <div>
               <div className={`text-xs font-semibold leading-tight ${!isMyTurn ? 'text-[#10B981]' : 'text-white'}`}>
+                {mode === 'campaign' && campaignStage && (
+                  <span className="text-[#D4A843] mr-1 font-mono-num">R{campaignStage.stage}</span>
+                )}
                 {opponentInfo?.displayName || botName}
               </div>
               {renderGroupMini(oppGroup)}
@@ -602,7 +654,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         </div>
 
         {/* Ultra-clean Right Controls */}
-        <div className="pointer-events-auto relative flex items-center gap-1 bg-black/45 backdrop-blur-sm border border-white/10 rounded-xl p-1">
+        <div className="pointer-events-auto relative flex items-center gap-1 bg-[#0B0E11]/82 border border-white/10 rounded-xl p-1">
           <button
             type="button"
             onClick={cycleCamera}
@@ -757,43 +809,83 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         </div>
       </header>
 
-      {/* Minimal Cue-Ball Spin Widget (Only visible when aiming) */}
+      {/* Enlarged Cue-Ball Impact Point Selector (Only visible on player turn) */}
       {isMyTurn && !isShotInProgress && !matchResult && (
-        <div className="fixed bottom-4 left-4 z-10 flex items-center gap-1.5">
-          <div
-            onPointerDown={handleSpinPadPointer}
-            onPointerMove={(e) => {
-              if (e.buttons === 1) handleSpinPadPointer(e);
-            }}
-            title="Efeito na bola branca"
-            className="relative w-10 h-10 rounded-full bg-[#F7F4EA]/95 border border-black/30 shadow-lg cursor-crosshair shrink-0"
-          >
+        <div className="fixed bottom-4 left-4 z-10 flex items-end gap-2">
+          <div className="flex flex-col items-center gap-1.5 bg-[#0B0E11]/82 border border-white/10 rounded-2xl p-2.5 shadow-xl">
             <div
-              className="absolute w-2 h-2 rounded-full bg-red-600 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
-              style={{
-                left: `${((spin.x + 1) / 2) * 100}%`,
-                top: `${((-spin.y + 1) / 2) * 100}%`,
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                handleSpinPadPointer(e);
               }}
-            />
-          </div>
-          {(spin.x !== 0 || spin.y !== 0) && (
-            <button
-              type="button"
-              onClick={() => setSpin({ x: 0, y: 0 })}
-              title="Centralizar efeito"
-              className="p-1.5 rounded-full bg-black/45 text-slate-300 hover:text-white"
+              onPointerMove={(e) => {
+                if (e.buttons === 1 || e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  handleSpinPadPointer(e);
+                }
+              }}
+              title="Escolha onde o taco vai acertar na bola branca"
+              className="relative w-24 h-24 rounded-full border border-black/45 shadow-lg cursor-crosshair shrink-0 touch-none overflow-hidden"
+              style={{
+                background:
+                  'radial-gradient(circle at 32% 28%, #FFFFFF 0%, #F5F1E3 55%, #D9D1BC 100%)',
+              }}
             >
-              <RotateCcw className="w-3 h-3" />
-            </button>
-          )}
+              {/* Sweet-spot boundary ring */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-2.5 rounded-full border border-dashed border-black/15"
+              />
+              {/* Vertical & Horizontal crosshairs */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute left-1/2 top-2 bottom-2 w-px -translate-x-1/2 bg-black/18"
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-2 right-2 h-px -translate-y-1/2 bg-black/18"
+              />
+              {/* Center dot */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute left-1/2 top-1/2 w-1.5 h-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/20"
+              />
+              {/* Cue-tip impact point */}
+              <div
+                className="absolute w-4 h-4 rounded-full bg-red-600 border-2 border-white -translate-x-1/2 -translate-y-1/2 pointer-events-none shadow-md flex items-center justify-center"
+                style={{
+                  left: `${((spin.x + 1) / 2) * 100}%`,
+                  top: `${((-spin.y + 1) / 2) * 100}%`,
+                }}
+              >
+                <span className="w-1 h-1 rounded-full bg-white/90" />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between w-full px-0.5">
+              <span className="text-[10px] font-medium text-slate-300 select-none">
+                Ponto na bola
+              </span>
+              {(spin.x !== 0 || spin.y !== 0) && (
+                <button
+                  type="button"
+                  onClick={() => setSpin({ x: 0, y: 0 })}
+                  title="Centralizar ponto de impacto"
+                  aria-label="Centralizar efeito"
+                  className="p-1 rounded-md text-[#D4A843] hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
       {/* Transient Cue Pull-Back Power Meter (Appears ONLY while pulling the cue stick) */}
       {pullPreview.active && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 pointer-events-none bg-black/60 backdrop-blur-sm border border-white/10 rounded-xl px-3.5 py-2 flex items-center gap-2.5">
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 pointer-events-none bg-[#0B0E11]/88 border border-white/12 rounded-xl px-3.5 py-2 flex items-center gap-2.5">
           <span className="text-[11px] text-slate-300">
-            {pullPreview.power < 0.06 ? 'Soltar cancela' : 'Força'}
+            {pullPreview.power < 0.1 ? 'Soltar cancela' : 'Força'}
           </span>
           <div className="w-28 h-1.5 bg-slate-800 rounded-full overflow-hidden">
             <div
@@ -801,7 +893,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
               style={{
                 width: `${Math.round(pullPreview.power * 100)}%`,
                 backgroundColor:
-                  pullPreview.power < 0.06
+                  pullPreview.power < 0.1
                     ? '#64748B'
                     : pullPreview.power > 0.75
                       ? '#EF4444'
@@ -867,11 +959,19 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           <div className="max-w-md w-full bg-[#141A22] border border-white/12 rounded-2xl p-6 space-y-5">
             <div>
               <p className="text-xs text-slate-400">
-                {matchResult.mode.startsWith('bot') ? 'Partida contra Bot' : 'Duelo Competitivo'} ·{' '}
-                {activeTable.name}
+                {matchResult.mode === 'campaign' && matchResult.campaignStageNumber
+                  ? `Campanha · Rodada ${matchResult.campaignStageNumber}/10`
+                  : matchResult.mode.startsWith('bot')
+                    ? 'Partida contra Bot'
+                    : 'Duelo Competitivo'}{' '}
+                · {activeTable.name}
               </p>
               <h2 className="text-2xl font-display font-bold text-white mt-1">
-                {matchResult.won ? 'Vitória na Mesa!' : 'Derrota na Mesa'}
+                {matchResult.won
+                  ? matchResult.mode === 'campaign' && matchResult.campaignStageNumber === 10
+                    ? 'Campeão do Circuito!'
+                    : 'Vitória na Mesa!'
+                  : 'Derrota na Mesa'}
               </h2>
               <p className="text-sm text-slate-300 mt-1">{statusBanner}</p>
             </div>
@@ -892,21 +992,30 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
               <div>
                 <div className="text-xs text-slate-400">Recompensa</div>
                 <div className="text-lg font-mono-num font-semibold text-[#D4A843]">
-                  +{matchResult.won ? 180 : 45}
+                  +{matchResult.rewardCoins ?? (matchResult.won ? 180 : 45)}
                 </div>
               </div>
             </div>
 
             <div className="flex items-center justify-end gap-3">
-              {!isOnline && (
+              {!isOnline &&
+              matchResult.mode === 'campaign' &&
+              matchResult.won &&
+              matchResult.campaignStageNumber &&
+              matchResult.campaignStageNumber < 10 &&
+              onAdvanceCampaignStage ? (
                 <button
                   type="button"
                   onClick={() => {
+                    const nextNum = (matchResult.campaignStageNumber || 1) + 1;
+                    onAdvanceCampaignStage(nextNum);
                     setMatchResult(null);
                     stateRef.current.matchEnded = false;
                     stateRef.current.ballsPottedByMe = 0;
                     stateRef.current.currentCombo = 0;
                     stateRef.current.maxCombo = 0;
+                    stateRef.current.usedSpinShot = false;
+                    stateRef.current.breakPot = false;
                     stateRef.current.startTime = Date.now();
                     setMyGroup(null);
                     setOppGroup(null);
@@ -919,15 +1028,46 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
                     sceneRef.current?.setPlayableGroup(null, 7);
                     sceneRef.current?.setTurnState(true, false, true);
                   }}
-                  className="px-4 py-2 rounded-lg border border-white/15 text-xs font-semibold text-white hover:bg-white/5 transition-colors"
+                  className="px-5 py-2 rounded-lg bg-[#D4A843] text-[#0B0E11] text-xs font-semibold hover:bg-[#E2B955] transition-colors"
                 >
-                  Jogar Novamente
+                  Próxima Rodada (R{matchResult.campaignStageNumber + 1})
                 </button>
+              ) : (
+                !isOnline && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMatchResult(null);
+                      stateRef.current.matchEnded = false;
+                      stateRef.current.ballsPottedByMe = 0;
+                      stateRef.current.currentCombo = 0;
+                      stateRef.current.maxCombo = 0;
+                      stateRef.current.usedSpinShot = false;
+                      stateRef.current.breakPot = false;
+                      stateRef.current.startTime = Date.now();
+                      setMyGroup(null);
+                      setOppGroup(null);
+                      setIsMyTurn(true);
+                      setBallInHand(false);
+                      setIsBreakShot(true);
+                      setRemainingBalls([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+                      setStatusBanner('Sua vez');
+                      sceneRef.current?.resetRack();
+                      sceneRef.current?.setPlayableGroup(null, 7);
+                      sceneRef.current?.setTurnState(true, false, true);
+                    }}
+                    className="px-4 py-2 rounded-lg border border-white/15 text-xs font-semibold text-white hover:bg-white/5 transition-colors"
+                  >
+                    {matchResult.mode === 'campaign' && !matchResult.won
+                      ? 'Tentar Novamente'
+                      : 'Jogar Novamente'}
+                  </button>
+                )
               )}
               <button
                 type="button"
                 onClick={onExit}
-                className="px-5 py-2 rounded-lg bg-[#D4A843] text-[#0B0E11] text-xs font-semibold hover:bg-[#E2B955] transition-colors"
+                className="px-5 py-2 rounded-lg border border-white/15 text-xs font-semibold text-slate-200 hover:bg-white/5 transition-colors"
               >
                 Voltar ao Clube
               </button>

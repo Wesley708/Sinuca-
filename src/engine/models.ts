@@ -1,16 +1,19 @@
 import * as THREE from 'three';
 import type { CueSpec, TableSpec } from '../types/game';
-import { POCKETS, TABLE_HALF_L, TABLE_HALF_W } from './physics';
+import { BALL_RADIUS, POCKETS, TABLE_HALF_L, TABLE_HALF_W } from './physics';
 import {
   createClubPosterTexture,
   createContactShadowTexture,
   createCueButtTexture,
   createCueShaftTexture,
   createCueWrapTexture,
+  createFeltBumpTexture,
   createFeltTexture,
   createHardwoodFloorTexture,
   createLeatherTexture,
   createNameplateTexture,
+  createPocketAoTexture,
+  createPocketNetTexture,
   createRugTexture,
   createScoreboardTexture,
   createWoodTexture,
@@ -24,8 +27,8 @@ export interface ResourceTracker {
 
 export interface TableModelRefs {
   group: THREE.Group;
-  feltMaterial: THREE.MeshStandardMaterial;
-  cushionFeltMaterial: THREE.MeshStandardMaterial;
+  feltMaterial: THREE.MeshPhysicalMaterial;
+  cushionFeltMaterial: THREE.MeshPhysicalMaterial;
   railMaterial: THREE.MeshPhysicalMaterial;
   pocketMetalMaterial: THREE.MeshStandardMaterial;
 }
@@ -77,19 +80,30 @@ export function buildTableModel(
   const feltTex = res.trackTex(
     createFeltTexture(table.feltColor, table.feltHighlight, maxAnisotropy),
   );
+  const feltBumpTex = res.trackTex(createFeltBumpTexture(maxAnisotropy));
   const feltMaterial = res.trackMat(
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshPhysicalMaterial({
       map: feltTex,
-      roughness: 0.92,
+      bumpMap: feltBumpTex,
+      bumpScale: 0.0014,
+      roughness: 0.9,
       metalness: 0.0,
+      sheen: 0.32,
+      sheenRoughness: 0.8,
+      sheenColor: new THREE.Color(table.feltHighlight),
     }),
   );
 
   const cushionFeltMaterial = res.trackMat(
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshPhysicalMaterial({
       color: table.feltColor,
-      roughness: 0.88,
+      bumpMap: feltBumpTex,
+      bumpScale: 0.001,
+      roughness: 0.86,
       metalness: 0.0,
+      sheen: 0.28,
+      sheenRoughness: 0.8,
+      sheenColor: new THREE.Color(table.feltHighlight),
     }),
   );
 
@@ -97,10 +111,13 @@ export function buildTableModel(
   const railMaterial = res.trackMat(
     new THREE.MeshPhysicalMaterial({
       map: woodTex,
-      roughness: 0.34,
+      bumpMap: woodTex,
+      bumpScale: 0.0018,
+      roughness: 0.32,
       metalness: 0.04,
-      clearcoat: 0.72,
+      clearcoat: 0.62,
       clearcoatRoughness: 0.16,
+      envMapIntensity: 0.82,
     }),
   );
 
@@ -116,9 +133,9 @@ export function buildTableModel(
   const pocketMetalMaterial = res.trackMat(
     new THREE.MeshStandardMaterial({
       color: table.pocketMetalColor,
-      roughness: 0.22,
+      roughness: 0.24,
       metalness: 0.9,
-      envMapIntensity: 1.25,
+      envMapIntensity: 0.95,
     }),
   );
 
@@ -139,20 +156,49 @@ export function buildTableModel(
     }),
   );
 
-  const rubberGullyMat = res.trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x1c2026,
-      roughness: 0.65,
-      metalness: 0.3,
+  // 1. Slate Bed with true circular pocket cutouts (top surface strictly at y = 0)
+  const bedHalfL = TABLE_HALF_L + 0.092;
+  const bedHalfW = TABLE_HALF_W + 0.092;
+  const bedShape = new THREE.Shape();
+  bedShape.moveTo(-bedHalfL, -bedHalfW);
+  bedShape.lineTo(bedHalfL, -bedHalfW);
+  bedShape.lineTo(bedHalfL, bedHalfW);
+  bedShape.lineTo(-bedHalfL, bedHalfW);
+  bedShape.closePath();
+
+  for (const p of POCKETS) {
+    const holeR = p.isCorner ? 0.062 : 0.054;
+    const holePath = new THREE.Path();
+    holePath.absarc(p.x, -p.z, holeR, 0, Math.PI * 2, true);
+    bedShape.holes.push(holePath);
+  }
+
+  const bedGeo = res.trackGeo(
+    new THREE.ExtrudeGeometry(bedShape, {
+      depth: 0.044,
+      bevelEnabled: false,
+      curveSegments: 32,
     }),
   );
+  bedGeo.rotateX(-Math.PI / 2);
+  bedGeo.computeVertexNormals();
 
-  // 1. Slate Bed (top surface strictly at y = 0)
-  const bedGeo = res.trackGeo(
-    new THREE.BoxGeometry(TABLE_HALF_L * 2 + 0.13, 0.044, TABLE_HALF_W * 2 + 0.13),
-  );
+  // Preserve exact felt texture mapping (baulk line, center crest, spots)
+  const bedPos = bedGeo.attributes.position;
+  const bedUv = bedGeo.attributes.uv;
+  const uvHalfL = TABLE_HALF_L + 0.065;
+  const uvHalfW = TABLE_HALF_W + 0.065;
+  for (let i = 0; i < bedPos.count; i++) {
+    const px = bedPos.getX(i);
+    const pz = bedPos.getZ(i);
+    const u = THREE.MathUtils.clamp((px + uvHalfL) / (uvHalfL * 2), 0, 1);
+    const v = THREE.MathUtils.clamp(1 - (pz + uvHalfW) / (uvHalfW * 2), 0, 1);
+    bedUv.setXY(i, u, v);
+  }
+  bedUv.needsUpdate = true;
+
   const bedMesh = new THREE.Mesh(bedGeo, feltMaterial);
-  bedMesh.position.y = -0.022;
+  bedMesh.position.y = -0.044;
   bedMesh.receiveShadow = true;
   group.add(bedMesh);
 
@@ -335,7 +381,14 @@ export function buildTableModel(
     group.add(strip);
   }
 
-  // 3b. Sculpted Cast-Metal Corner & Side Pocket Bridge Caps (zero overlap with wood rails)
+  // 3b. Sculpted Cast-Metal Corner & Side Pocket Bridge Caps (curved neatly around pocket mouths)
+  const wrapNear = (a: number, ref: number) => {
+    let d = a - ref;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return ref + d;
+  };
+
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       const xEdge = sx * (TABLE_HALF_L - 0.058);
@@ -345,6 +398,28 @@ export function buildTableModel(
       const xOuter = sx * (TABLE_HALF_L + railOuterOffset);
       const zOuter = sz * (TABLE_HALF_W + railOuterOffset);
 
+      const px = sx * (TABLE_HALF_L + 0.014);
+      const pz = sz * (TABLE_HALF_W + 0.014);
+      const diagAngle = Math.atan2(sz, sx);
+      const capArcR = 0.074;
+
+      const arcPts = (
+        fromX: number,
+        fromZ: number,
+        toX: number,
+        toZ: number,
+      ): [number, number][] => {
+        const a0 = wrapNear(Math.atan2(fromZ - pz, fromX - px), diagAngle);
+        const a1 = wrapNear(Math.atan2(toZ - pz, toX - px), diagAngle);
+        const pts: [number, number][] = [];
+        const steps = 10;
+        for (let i = 1; i < steps; i++) {
+          const a = THREE.MathUtils.lerp(a0, a1, i / steps);
+          pts.push([px + Math.cos(a) * capArcR, pz + Math.sin(a) * capArcR]);
+        }
+        return pts;
+      };
+
       const cornerPts: [number, number][] =
         sx * sz > 0
           ? [
@@ -353,7 +428,7 @@ export function buildTableModel(
               [xOuter, zOuter],
               [xOuter, zEdge],
               [xRailIn, zEdge],
-              [sx * (TABLE_HALF_L + 0.052), sz * (TABLE_HALF_W + 0.052)],
+              ...arcPts(xRailIn, zEdge, xEdge, zRailIn),
             ]
           : [
               [xRailIn, zEdge],
@@ -361,7 +436,7 @@ export function buildTableModel(
               [xOuter, zOuter],
               [xEdge, zOuter],
               [xEdge, zRailIn],
-              [sx * (TABLE_HALF_L + 0.052), sz * (TABLE_HALF_W + 0.052)],
+              ...arcPts(xEdge, zRailIn, xRailIn, zEdge),
             ];
 
       const capGeo = res.trackGeo(createExtrudedXZShape(cornerPts, railH, true, 0.006, 0.006));
@@ -373,14 +448,31 @@ export function buildTableModel(
     }
   }
 
-  // Beveled side pocket metal bridge plates matching exact rail depth & bevel
+  // Beveled side pocket metal bridge plates matching exact rail depth & curving around pocket mouth
   for (const sz of [-1, 1]) {
-    const zIn = sz * (TABLE_HALF_W + 0.072);
+    const zIn = sz * (TABLE_HALF_W + railInnerOffset);
     const zOut = sz * (TABLE_HALF_W + railOuterOffset);
+    const pz = sz * (TABLE_HALF_W + 0.028);
+    const sideRefAngle = sz < 0 ? -Math.PI / 2 : Math.PI / 2;
+    const sideArcR = 0.066;
+
+    const sideArcPts = (fromX: number, toX: number): [number, number][] => {
+      const a0 = wrapNear(Math.atan2(zIn - pz, fromX), sideRefAngle);
+      const a1 = wrapNear(Math.atan2(zIn - pz, toX), sideRefAngle);
+      const pts: [number, number][] = [];
+      const steps = 10;
+      for (let i = 1; i < steps; i++) {
+        const a = THREE.MathUtils.lerp(a0, a1, i / steps);
+        pts.push([Math.cos(a) * sideArcR, pz + Math.sin(a) * sideArcR]);
+      }
+      return pts;
+    };
+
     const sidePts: [number, number][] =
       sz < 0
         ? [
             [-0.060, zIn],
+            ...sideArcPts(-0.060, 0.060),
             [0.060, zIn],
             [0.060, zOut],
             [-0.060, zOut],
@@ -389,6 +481,7 @@ export function buildTableModel(
             [-0.060, zOut],
             [0.060, zOut],
             [0.060, zIn],
+            ...sideArcPts(0.060, -0.060),
             [-0.060, zIn],
           ];
     const sidePlateGeo = res.trackGeo(createExtrudedXZShape(sidePts, railH, true, 0.006, 0.006));
@@ -475,81 +568,261 @@ export function buildTableModel(
   group.add(bezelInst);
   group.add(diamondInst);
 
-  // 5. 6 Detailed Pocket Assemblies (Metal Castings + Rivets + Stitched Leather Shields + Drop Baskets)
-  const pocketVoidGeo = res.trackGeo(new THREE.CylinderGeometry(0.056, 0.044, 0.14, 24));
+  // 5. 6 Detailed Pocket Assemblies (Rolled Felt Lips + Open Liners + Leather Shields + Two-Tier Castings + See-Through Braided Redinhas)
+  const pocketNetTex = res.trackTex(createPocketNetTexture(maxAnisotropy));
+  pocketNetTex.repeat.set(2, 1);
+  const pocketNetMat = res.trackMat(
+    new THREE.MeshStandardMaterial({
+      map: pocketNetTex,
+      alphaTest: 0.35,
+      roughness: 0.85,
+      metalness: 0.05,
+      side: THREE.DoubleSide,
+    }),
+  );
+
+  const pocketAoTex = res.trackTex(createPocketAoTexture());
+  const pocketAoMat = res.trackMat(
+    new THREE.MeshBasicMaterial({
+      map: pocketAoTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    }),
+  );
+
+  const pocketFeltLipMat = res.trackMat(
+    new THREE.MeshStandardMaterial({
+      color: table.feltColor,
+      roughness: 0.88,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    }),
+  );
+
+  const throatMat = res.trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x06080b,
+      roughness: 0.94,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    }),
+  );
+
+  const createPocketFeltLipGeo = (holeR: number) =>
+    res.trackGeo(
+      new THREE.LatheGeometry(
+        [
+          new THREE.Vector2(holeR + 0.0055, 0.0003),
+          new THREE.Vector2(holeR + 0.0016, -0.0004),
+          new THREE.Vector2(holeR - 0.0012, -0.0042),
+          new THREE.Vector2(holeR - 0.0020, -0.011),
+          new THREE.Vector2(holeR - 0.0025, -0.018),
+        ],
+        32,
+      ),
+    );
+
+  // Open-bottom rubber sleeve lining only the slate cut thickness so the net & settled balls remain visible from above
+  const createPocketThroatGeo = (holeR: number) =>
+    res.trackGeo(
+      new THREE.LatheGeometry(
+        [
+          new THREE.Vector2(holeR - 0.0022, -0.048),
+          new THREE.Vector2(holeR - 0.0020, -0.032),
+          new THREE.Vector2(holeR - 0.0022, -0.014),
+        ],
+        28,
+      ),
+    );
+
+  const createPocketBasketGeo = (holeR: number) => {
+    const bellyR = Math.max(holeR * 0.80, BALL_RADIUS + 0.015);
+    return res.trackGeo(
+      new THREE.LatheGeometry(
+        [
+          new THREE.Vector2(0.0, -0.246),
+          new THREE.Vector2(bellyR * 0.56, -0.238),
+          new THREE.Vector2(bellyR * 0.86, -0.222),
+          new THREE.Vector2(bellyR * 1.0, -0.194),
+          new THREE.Vector2(bellyR * 1.02, -0.156),
+          new THREE.Vector2(holeR * 0.96, -0.114),
+          new THREE.Vector2(holeR * 0.98, -0.072),
+          new THREE.Vector2(holeR + 0.002, -0.036),
+        ],
+        28,
+      ),
+    );
+  };
+
+  const createPocketShieldGeo = (rIn: number, rOut: number, arc: number, height: number) => {
+    const shape = new THREE.Shape();
+    const startA = -arc * 0.5;
+    const endA = arc * 0.5;
+    shape.absarc(0, 0, rOut, startA, endA, false);
+    shape.lineTo(Math.cos(endA) * rIn, Math.sin(endA) * rIn);
+    shape.absarc(0, 0, rIn, endA, startA, true);
+    shape.closePath();
+
+    const geo = new THREE.ExtrudeGeometry(shape, {
+      depth: height,
+      bevelEnabled: true,
+      bevelSize: 0.0018,
+      bevelThickness: 0.0018,
+      bevelSegments: 2,
+      curveSegments: 24,
+    });
+    geo.rotateX(-Math.PI / 2);
+    geo.computeVertexNormals();
+
+    // Scale UVs so saddle leather grain & gold stitching read crisply around the curved shield
+    const uvAttr = geo.attributes.uv;
+    for (let i = 0; i < uvAttr.count; i++) {
+      uvAttr.setXY(i, uvAttr.getX(i) * 8.5, uvAttr.getY(i) * 8.5);
+    }
+    uvAttr.needsUpdate = true;
+    return res.trackGeo(geo);
+  };
+
+  const cornerFeltLipGeo = createPocketFeltLipGeo(0.062);
+  const sideFeltLipGeo = createPocketFeltLipGeo(0.054);
+
+  const cornerAoGeo = res.trackGeo(new THREE.RingGeometry(0.061, 0.086, 32));
+  cornerAoGeo.rotateX(-Math.PI / 2);
+  const sideAoGeo = res.trackGeo(new THREE.RingGeometry(0.053, 0.076, 32));
+  sideAoGeo.rotateX(-Math.PI / 2);
+
+  const cornerThroatGeo = createPocketThroatGeo(0.062);
+  const sideThroatGeo = createPocketThroatGeo(0.054);
+
+  const cornerBasketGeo = createPocketBasketGeo(0.062);
+  const sideBasketGeo = createPocketBasketGeo(0.054);
+
+  const cornerBelly = Math.max(0.062 * 0.80, BALL_RADIUS + 0.015);
+  const sideBelly = Math.max(0.054 * 0.80, BALL_RADIUS + 0.015);
+
+  const cornerUpperRingGeo = res.trackGeo(new THREE.TorusGeometry(cornerBelly * 0.80, 0.0036, 10, 24));
+  cornerUpperRingGeo.rotateX(Math.PI / 2);
+  const sideUpperRingGeo = res.trackGeo(new THREE.TorusGeometry(sideBelly * 0.80, 0.0034, 10, 22));
+  sideUpperRingGeo.rotateX(Math.PI / 2);
+
+  const cornerLowerRingGeo = res.trackGeo(new THREE.TorusGeometry(cornerBelly * 0.54, 0.0036, 10, 24));
+  cornerLowerRingGeo.rotateX(Math.PI / 2);
+  const sideLowerRingGeo = res.trackGeo(new THREE.TorusGeometry(sideBelly * 0.54, 0.0032, 10, 22));
+  sideLowerRingGeo.rotateX(Math.PI / 2);
+
+  const cornerArc = Math.PI * 1.38;
+  const sideArc = Math.PI * 1.06;
+
   const cornerCastingGeo = res.trackGeo(
-    new THREE.TorusGeometry(0.068, 0.015, 14, 28, Math.PI * 1.4),
+    new THREE.TorusGeometry(0.069, 0.0145, 16, 32, cornerArc),
   );
   const sideCastingGeo = res.trackGeo(
-    new THREE.TorusGeometry(0.062, 0.014, 14, 24, Math.PI * 1.1),
+    new THREE.TorusGeometry(0.0615, 0.0135, 16, 28, sideArc),
   );
-  const leatherShieldGeo = res.trackGeo(
-    new THREE.CylinderGeometry(0.078, 0.082, 0.048, 22, 1, true, 0, Math.PI * 1.38),
-  );
-  // Ribbed drop net basket under each pocket
-  const basketPts = [
-    new THREE.Vector2(0.056, 0.0),
-    new THREE.Vector2(0.052, -0.04),
-    new THREE.Vector2(0.046, -0.09),
-    new THREE.Vector2(0.042, -0.14),
-    new THREE.Vector2(0.025, -0.17),
-    new THREE.Vector2(0.0, -0.18),
-  ];
-  const basketGeo = res.trackGeo(new THREE.LatheGeometry(basketPts, 18));
-  const basketRingGeo = res.trackGeo(new THREE.TorusGeometry(0.051, 0.004, 8, 20));
-  basketRingGeo.rotateX(Math.PI / 2);
 
-  const rivetGeo = res.trackGeo(new THREE.SphereGeometry(0.0045, 8, 8));
+  const cornerFlangeGeo = res.trackGeo(
+    new THREE.TorusGeometry(0.0635, 0.0055, 12, 32, cornerArc - 0.04),
+  );
+  const sideFlangeGeo = res.trackGeo(
+    new THREE.TorusGeometry(0.0565, 0.005, 12, 28, sideArc - 0.04),
+  );
+
+  const cornerShieldGeo = createPocketShieldGeo(0.061, 0.0692, cornerArc, 0.042);
+  const sideShieldGeo = createPocketShieldGeo(0.053, 0.0612, sideArc, 0.042);
+
+  const rivetGeo = res.trackGeo(new THREE.SphereGeometry(0.0042, 10, 8));
   const rivetPositions: [number, number, number][] = [];
 
   for (const p of POCKETS) {
-    // Deep dark drop well
-    const well = new THREE.Mesh(pocketVoidGeo, darkWellMat);
-    well.position.set(p.x, -0.062, p.z);
-    group.add(well);
+    const baseAngle = p.isCorner
+      ? Math.atan2(Math.sign(p.z), Math.sign(p.x))
+      : p.z < 0
+        ? -Math.PI / 2
+        : Math.PI / 2;
+    const arc = p.isCorner ? cornerArc : sideArc;
 
-    // Drop basket hanging below table bed
-    const basket = new THREE.Mesh(basketGeo, leatherMat);
-    basket.position.set(p.x, -0.02, p.z);
+    // Rolled felt lip curving seamlessly into the pocket hole
+    const feltLip = new THREE.Mesh(
+      p.isCorner ? cornerFeltLipGeo : sideFeltLipGeo,
+      pocketFeltLipMat,
+    );
+    feltLip.position.set(p.x, 0, p.z);
+    group.add(feltLip);
+
+    // Subtle radial AO halo on the felt around the pocket rim
+    const aoRing = new THREE.Mesh(p.isCorner ? cornerAoGeo : sideAoGeo, pocketAoMat);
+    aoRing.position.set(p.x, 0.0009, p.z);
+    group.add(aoRing);
+
+    // Open-bottom dark slate pocket liner (y = -0.048 .. -0.014)
+    const throat = new THREE.Mesh(p.isCorner ? cornerThroatGeo : sideThroatGeo, throatMat);
+    throat.position.set(p.x, 0, p.z);
+    group.add(throat);
+
+    // Hanging see-through braided cord redinha + bottom cinch cup + twin brass rings
+    const basket = new THREE.Mesh(
+      p.isCorner ? cornerBasketGeo : sideBasketGeo,
+      pocketNetMat,
+    );
+    basket.position.set(p.x, 0, p.z);
+    basket.castShadow = !isSoftwareGl;
     group.add(basket);
 
-    const basketRing = new THREE.Mesh(basketRingGeo, pocketMetalMaterial);
-    basketRing.position.set(p.x, -0.085, p.z);
-    group.add(basketRing);
+    const upperRing = new THREE.Mesh(
+      p.isCorner ? cornerUpperRingGeo : sideUpperRingGeo,
+      pocketMetalMaterial,
+    );
+    upperRing.position.set(p.x, -0.226, p.z);
+    group.add(upperRing);
 
-    // Metallic pocket casting hood
+    const lowerRing = new THREE.Mesh(
+      p.isCorner ? cornerLowerRingGeo : sideLowerRingGeo,
+      pocketMetalMaterial,
+    );
+    lowerRing.position.set(p.x, -0.239, p.z);
+    group.add(lowerRing);
+
+    // Thick beveled saddle-leather wrap shield around outer pocket arc
+    const shield = new THREE.Mesh(
+      p.isCorner ? cornerShieldGeo : sideShieldGeo,
+      leatherMat,
+    );
+    shield.position.set(p.x, 0.002, p.z);
+    shield.rotation.y = -baseAngle;
+    shield.castShadow = !isSoftwareGl;
+    group.add(shield);
+
+    // Primary sculpted metallic pocket casting hood
     const casting = new THREE.Mesh(
       p.isCorner ? cornerCastingGeo : sideCastingGeo,
       pocketMetalMaterial,
     );
     casting.rotation.x = Math.PI / 2;
-    let baseAngle = 0;
-    if (p.isCorner) {
-      baseAngle = Math.atan2(p.z, p.x);
-      casting.rotation.z = baseAngle - Math.PI * 0.7;
-    } else {
-      baseAngle = p.z < 0 ? -Math.PI / 2 : Math.PI / 2;
-      casting.rotation.z = p.z < 0 ? Math.PI * 0.95 : -Math.PI * 0.05;
-    }
-    casting.position.set(p.x, 0.044, p.z);
+    casting.rotation.z = baseAngle - arc * 0.5;
+    casting.position.set(p.x, 0.045, p.z);
     casting.castShadow = !isSoftwareGl;
     group.add(casting);
 
-    // Hooded stitched leather wrap around outer pocket shield
-    const shield = new THREE.Mesh(leatherShieldGeo, leatherMat);
-    shield.position.set(p.x, 0.026, p.z);
-    shield.rotation.y = p.isCorner
-      ? -baseAngle + Math.PI * 0.82
-      : p.z < 0
-        ? Math.PI * 0.82
-        : -Math.PI * 0.18;
-    group.add(shield);
+    // Secondary stepped inner metallic lip flange
+    const flange = new THREE.Mesh(
+      p.isCorner ? cornerFlangeGeo : sideFlangeGeo,
+      pocketMetalMaterial,
+    );
+    flange.rotation.x = Math.PI / 2;
+    flange.rotation.z = baseAngle - (arc - 0.04) * 0.5;
+    flange.position.set(p.x, 0.051, p.z);
+    group.add(flange);
 
-    // 3 decorative brass rivets on each casting
-    const rRadius = p.isCorner ? 0.072 : 0.066;
-    for (const deltaA of [-0.55, 0, 0.55]) {
+    // 5 domed brass rivets spaced around each casting hood
+    const rRadius = p.isCorner ? 0.0715 : 0.0635;
+    const rivetOffsets = p.isCorner ? [-1.0, -0.5, 0, 0.5, 1.0] : [-0.76, -0.38, 0, 0.38, 0.76];
+    for (const deltaA of rivetOffsets) {
       const a = baseAngle + deltaA;
-      rivetPositions.push([p.x + Math.cos(a) * rRadius, 0.056, p.z + Math.sin(a) * rRadius]);
+      rivetPositions.push([p.x + Math.cos(a) * rRadius, 0.0575, p.z + Math.sin(a) * rRadius]);
     }
   }
 
@@ -564,28 +837,83 @@ export function buildTableModel(
   rivetInst.computeBoundingSphere();
   group.add(rivetInst);
 
-  // 6. Stepped Hardwood Cabinet Apron, Corner Brass Brackets, Nameplate & Ball Return Tray
+  // 6. Stepped Hollow Hardwood Cabinet Apron, Corner Brass Brackets, Nameplate & Ball Return Tray
   const apronW = TABLE_HALF_L * 2 + 0.25;
   const apronD = TABLE_HALF_W * 2 + 0.25;
-  const apronGeo = res.trackGeo(new THREE.BoxGeometry(apronW, 0.15, apronD));
+  const apronHalfL = apronW * 0.5;
+  const apronHalfW = apronD * 0.5;
+  const apronInnerHalfL = 1.356;
+  const apronInnerHalfW = 0.725;
+
+  const createHollowRectFrameGeo = (
+    outerL: number,
+    outerW: number,
+    innerL: number,
+    innerW: number,
+    height: number,
+  ) => {
+    const outer = new THREE.Shape();
+    outer.moveTo(-outerL, -outerW);
+    outer.lineTo(outerL, -outerW);
+    outer.lineTo(outerL, outerW);
+    outer.lineTo(-outerL, outerW);
+    outer.closePath();
+
+    const hole = new THREE.Path();
+    hole.moveTo(-innerL, -innerW);
+    hole.lineTo(-innerL, innerW);
+    hole.lineTo(innerL, innerW);
+    hole.lineTo(innerL, -innerW);
+    hole.closePath();
+    outer.holes.push(hole);
+
+    const geo = new THREE.ExtrudeGeometry(outer, {
+      depth: height,
+      bevelEnabled: false,
+    });
+    geo.rotateX(-Math.PI / 2);
+    geo.computeVertexNormals();
+
+    const pos = geo.attributes.position;
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < pos.count; i++) {
+      uv.setXY(i, (pos.getX(i) + pos.getZ(i)) * 0.45, pos.getY(i) * 2.5);
+    }
+    uv.needsUpdate = true;
+    return res.trackGeo(geo);
+  };
+
+  const apronGeo = createHollowRectFrameGeo(
+    apronHalfL,
+    apronHalfW,
+    apronInnerHalfL,
+    apronInnerHalfW,
+    0.125,
+  );
   const apron = new THREE.Mesh(apronGeo, darkApronWoodMat);
-  apron.position.y = -0.098;
+  apron.position.y = -0.148;
   apron.castShadow = !isSoftwareGl;
   apron.receiveShadow = true;
   group.add(apron);
 
   // Recessed lower molding skirt
-  const skirtGeo = res.trackGeo(new THREE.BoxGeometry(apronW + 0.02, 0.032, apronD + 0.02));
+  const skirtGeo = createHollowRectFrameGeo(
+    apronHalfL + 0.01,
+    apronHalfW + 0.01,
+    apronInnerHalfL,
+    apronInnerHalfW,
+    0.028,
+  );
   const skirt = new THREE.Mesh(skirtGeo, railMaterial);
-  skirt.position.y = -0.175;
+  skirt.position.y = -0.166;
   group.add(skirt);
 
   // Corner brass escutcheon brackets
-  const cornerBracketGeo = res.trackGeo(new THREE.BoxGeometry(0.055, 0.154, 0.055));
+  const cornerBracketGeo = res.trackGeo(new THREE.BoxGeometry(0.055, 0.128, 0.055));
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       const bracket = new THREE.Mesh(cornerBracketGeo, pocketMetalMaterial);
-      bracket.position.set(sx * (apronW * 0.5 - 0.018), -0.098, sz * (apronD * 0.5 - 0.018));
+      bracket.position.set(sx * (apronW * 0.5 - 0.018), -0.086, sz * (apronD * 0.5 - 0.018));
       group.add(bracket);
     }
   }
@@ -599,42 +927,30 @@ export function buildTableModel(
       metalness: 0.85,
     }),
   );
-  const plateGeo = res.trackGeo(new THREE.BoxGeometry(0.24, 0.058, 0.008));
+  const plateGeo = res.trackGeo(new THREE.BoxGeometry(0.24, 0.054, 0.008));
   for (const sz of [-1, 1]) {
     const plate = new THREE.Mesh(plateGeo, plateMat);
-    plate.position.set(0, -0.092, sz * (apronD * 0.5 + 0.004));
+    plate.position.set(0, -0.084, sz * (apronD * 0.5 + 0.004));
     group.add(plate);
   }
 
-  // Ball return viewing box at foot end (+X) with brass retainer bars
-  const returnFrameGeo = res.trackGeo(new THREE.BoxGeometry(0.08, 0.095, 0.42));
+  // Foot-end brass trophy rack & medallion plate (+X)
+  const returnFrameGeo = res.trackGeo(new THREE.BoxGeometry(0.075, 0.082, 0.42));
   const returnFrame = new THREE.Mesh(returnFrameGeo, railMaterial);
-  returnFrame.position.set(apronW * 0.5 + 0.02, -0.11, 0);
+  returnFrame.position.set(apronW * 0.5 + 0.02, -0.092, 0);
   group.add(returnFrame);
 
-  const returnRecessGeo = res.trackGeo(new THREE.BoxGeometry(0.02, 0.068, 0.36));
+  const returnRecessGeo = res.trackGeo(new THREE.BoxGeometry(0.02, 0.056, 0.36));
   const returnRecess = new THREE.Mesh(returnRecessGeo, darkWellMat);
-  returnRecess.position.set(apronW * 0.5 + 0.054, -0.105, 0);
+  returnRecess.position.set(apronW * 0.5 + 0.052, -0.088, 0);
   group.add(returnRecess);
 
   const returnBarGeo = res.trackGeo(new THREE.CylinderGeometry(0.0035, 0.0035, 0.38, 10));
   returnBarGeo.rotateX(Math.PI / 2);
-  for (const by of [-0.09, -0.12]) {
+  for (const by of [-0.075, -0.102]) {
     const bar = new THREE.Mesh(returnBarGeo, pocketMetalMaterial);
-    bar.position.set(apronW * 0.5 + 0.064, by, 0);
+    bar.position.set(apronW * 0.5 + 0.062, by, 0);
     group.add(bar);
-  }
-
-  // Under-table ball return gully tracks
-  for (const gz of [-0.22, 0.22]) {
-    const gullyCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-TABLE_HALF_L + 0.05, -0.2, gz * 2.5),
-      new THREE.Vector3(0, -0.22, gz * 1.4),
-      new THREE.Vector3(TABLE_HALF_L + 0.04, -0.16, gz * 0.55),
-    ]);
-    const gullyGeo = res.trackGeo(new THREE.TubeGeometry(gullyCurve, 20, 0.012, 8, false));
-    const gully = new THREE.Mesh(gullyGeo, rubberGullyMat);
-    group.add(gully);
   }
 
   // 7. Turned Pedestal Legs (LatheGeometry) + Brass Claw/Leveling Feet + Cross Stretchers
@@ -645,11 +961,11 @@ export function buildTableModel(
     new THREE.Vector2(0.038, 0.14),
     new THREE.Vector2(0.052, 0.26),
     new THREE.Vector2(0.072, 0.42),
-    new THREE.Vector2(0.088, 0.51),
-    new THREE.Vector2(0.068, 0.56),
-    new THREE.Vector2(0.082, 0.62),
-    new THREE.Vector2(0.09, 0.66),
-    new THREE.Vector2(0.0, 0.66),
+    new THREE.Vector2(0.088, 0.52),
+    new THREE.Vector2(0.068, 0.58),
+    new THREE.Vector2(0.082, 0.64),
+    new THREE.Vector2(0.09, 0.68),
+    new THREE.Vector2(0.0, 0.68),
   ];
   const turnedLegGeo = res.trackGeo(new THREE.LatheGeometry(legPoints, 24));
   const brassFootGeo = res.trackGeo(new THREE.CylinderGeometry(0.056, 0.068, 0.038, 20));
@@ -1127,8 +1443,8 @@ export function buildCueStickModel(
   dashInst.computeBoundingSphere();
   group.add(dashInst);
 
-  // Invisible generous hit-cylinder around the cue stick for easy grab-and-pull
-  const hitGeo = res.trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 1.56, 10));
+  // Focused hit-cylinder closely hugging the cue stick so aiming drags never grab it accidentally
+  const hitGeo = res.trackGeo(new THREE.CylinderGeometry(0.036, 0.052, 1.54, 10));
   hitGeo.rotateZ(Math.PI / 2);
   const hitMat = res.trackMat(
     new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }),

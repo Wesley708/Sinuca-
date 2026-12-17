@@ -1,4 +1,4 @@
-import type { AchievementSpec, CueSpec, RankTier, TableSpec } from '../types/game';
+import type { AchievementSpec, CampaignStage, CueSpec, RankTier, TableSpec } from '../types/game';
 
 export const CUE_CATALOG: CueSpec[] = [
   {
@@ -241,7 +241,132 @@ export const ACHIEVEMENTS_CATALOG: AchievementSpec[] = [
     rewardCoins: 600,
     category: 'Competitivo',
   },
+  {
+    id: 'ach_campaign_champion',
+    title: 'Rei do Circuito',
+    description: 'Conclua todas as 10 rodadas do Modo Campanha.',
+    rewardCoins: 800,
+    category: 'Competitivo',
+  },
 ];
+
+export const CAMPAIGN_STAGES: CampaignStage[] = [
+  {
+    stage: 1,
+    title: 'Aquecimento de Bairro',
+    opponentName: 'Lucas Novato',
+    opponentTitle: 'Amador',
+    opponentElo: 800,
+    skillLevel: 0.16,
+    tableId: 'table_emerald_club',
+    rewardCoins: 150,
+    description: 'Tacadas simples e mira imprecisa para abrir o circuito.',
+  },
+  {
+    stage: 2,
+    title: 'Duelo da Esquina',
+    opponentName: 'Bia Carteira',
+    opponentTitle: 'Casual',
+    opponentElo: 920,
+    skillLevel: 0.25,
+    tableId: 'table_emerald_club',
+    rewardCoins: 190,
+    description: 'Acerta bolas fáceis, mas ainda erra cortes abertos.',
+  },
+  {
+    stage: 3,
+    title: 'Salão Noturno',
+    opponentName: 'Marcos Tabela',
+    opponentTitle: 'Frequentador',
+    opponentElo: 1050,
+    skillLevel: 0.35,
+    tableId: 'table_burgundy_lounge',
+    rewardCoins: 230,
+    description: 'Já aproveita bem bolas alinhadas no Salão Bordô.',
+  },
+  {
+    stage: 4,
+    title: 'Clube dos Veteranos',
+    opponentName: 'Seu Geraldo',
+    opponentTitle: 'Veterano',
+    opponentElo: 1180,
+    skillLevel: 0.45,
+    tableId: 'table_burgundy_lounge',
+    rewardCoins: 280,
+    description: 'Experiente e paciente, começa a controlar a força.',
+  },
+  {
+    stage: 5,
+    title: 'Copa Regional',
+    opponentName: 'Camila Fina',
+    opponentTitle: 'Competidora',
+    opponentElo: 1320,
+    skillLevel: 0.55,
+    tableId: 'table_royal_navy',
+    rewardCoins: 340,
+    description: 'Boa visão de corte e posicionamento na mesa azul.',
+  },
+  {
+    stage: 6,
+    title: 'Desafio Olímpico',
+    opponentName: 'Rafael Precisão',
+    opponentTitle: 'Profissional',
+    opponentElo: 1460,
+    skillLevel: 0.65,
+    tableId: 'table_royal_navy',
+    rewardCoins: 400,
+    description: 'Emenda sequências e castiga erros com bola na mão.',
+  },
+  {
+    stage: 7,
+    title: 'Arena Subterrânea',
+    opponentName: 'Vitor Efeito',
+    opponentTitle: 'Especialista',
+    opponentElo: 1620,
+    skillLevel: 0.74,
+    tableId: 'table_obsidian_pro',
+    rewardCoins: 480,
+    description: 'Usa puxada e seguimento na rápida Arena Obsidiana.',
+  },
+  {
+    stage: 8,
+    title: 'Mestres da Noite',
+    opponentName: 'Helena Cirúrgica',
+    opponentTitle: 'Mestre',
+    opponentElo: 1790,
+    skillLevel: 0.82,
+    tableId: 'table_obsidian_pro',
+    rewardCoins: 580,
+    description: 'Mira firme até em ângulos fechados e defesas táticas.',
+  },
+  {
+    stage: 9,
+    title: 'Semifinal Imperial',
+    opponentName: 'Kadu Sniper',
+    opponentTitle: 'Elite',
+    opponentElo: 1980,
+    skillLevel: 0.90,
+    tableId: 'table_emerald_gold',
+    rewardCoins: 700,
+    description: 'Raramente desperdiça uma abertura clara na mesa Imperial.',
+  },
+  {
+    stage: 10,
+    title: 'Grande Final do Clube',
+    opponentName: 'Mestre Arthur',
+    opponentTitle: 'Campeão',
+    opponentElo: 2200,
+    skillLevel: 0.97,
+    tableId: 'table_emerald_gold',
+    rewardCoins: 1000,
+    description: 'Precisão cirúrgica, controle de efeito e leitura total da mesa.',
+  },
+];
+
+export function getCampaignStage(stageNumber: number): CampaignStage {
+  const clamped = Math.max(1, Math.min(CAMPAIGN_STAGES.length, Math.round(stageNumber)));
+  return CAMPAIGN_STAGES[clamped - 1];
+}
 
 export const DAILY_REWARD_AMOUNTS = [150, 250, 400, 600, 850, 1200, 2000];
 

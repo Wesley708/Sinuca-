@@ -11,9 +11,22 @@ export type GameMode =
   | 'bot_easy'
   | 'bot_medium'
   | 'bot_hard'
+  | 'campaign'
   | 'online_ranked'
   | 'online_casual'
   | 'tournament';
+
+export interface CampaignStage {
+  stage: number;
+  title: string;
+  opponentName: string;
+  opponentTitle: string;
+  opponentElo: number;
+  skillLevel: number; // 0..1 progressive bot skill
+  tableId: string;
+  rewardCoins: number;
+  description: string;
+}
 
 export type BallGroup = 'solid' | 'stripe' | null;
 
@@ -73,6 +86,7 @@ export interface PlayerProfile {
   dailyRewardStreak: number;
   lastDailyClaimDay: string;
   tournamentPoints: number;
+  campaignStage: number; // 1..10 unlocked round, 11 = all 10 conquered
 }
 
 export interface UserPreferences {

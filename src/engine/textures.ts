@@ -1,22 +1,22 @@
 import * as THREE from 'three';
 
-const BALL_COLORS: Record<number, { base: string; deep: string }> = {
-  0: { base: '#F8F5EC', deep: '#E5DFD0' },
-  1: { base: '#FACC15', deep: '#CA8A04' },
-  2: { base: '#2563EB', deep: '#1E3A8A' },
-  3: { base: '#DC2626', deep: '#991B1B' },
-  4: { base: '#6D28D9', deep: '#4C1D95' },
-  5: { base: '#EA580C', deep: '#9A3412' },
-  6: { base: '#16A34A', deep: '#14532D' },
-  7: { base: '#881337', deep: '#4C0519' },
-  8: { base: '#18181B', deep: '#09090B' },
-  9: { base: '#FACC15', deep: '#CA8A04' },
-  10: { base: '#2563EB', deep: '#1E3A8A' },
-  11: { base: '#DC2626', deep: '#991B1B' },
-  12: { base: '#6D28D9', deep: '#4C1D95' },
-  13: { base: '#EA580C', deep: '#9A3412' },
-  14: { base: '#16A34A', deep: '#14532D' },
-  15: { base: '#881337', deep: '#4C0519' },
+const BALL_COLORS: Record<number, { highlight: string; base: string; deep: string }> = {
+  0: { highlight: '#FFFDF7', base: '#F5EFE0', deep: '#DDD4BE' },
+  1: { highlight: '#FDE047', base: '#EAB308', deep: '#9A5B06' },
+  2: { highlight: '#3B82F6', base: '#1D4ED8', deep: '#0F2766' },
+  3: { highlight: '#F87171', base: '#DC2626', deep: '#7F1D1D' },
+  4: { highlight: '#8B5CF6', base: '#6D28D9', deep: '#3B0764' },
+  5: { highlight: '#FB923C', base: '#EA580C', deep: '#9A3412' },
+  6: { highlight: '#22C55E', base: '#15803D', deep: '#064E3B' },
+  7: { highlight: '#BE123C', base: '#881337', deep: '#450A0A' },
+  8: { highlight: '#262B36', base: '#0C0E14', deep: '#030406' },
+  9: { highlight: '#FDE047', base: '#EAB308', deep: '#9A5B06' },
+  10: { highlight: '#3B82F6', base: '#1D4ED8', deep: '#0F2766' },
+  11: { highlight: '#F87171', base: '#DC2626', deep: '#7F1D1D' },
+  12: { highlight: '#8B5CF6', base: '#6D28D9', deep: '#3B0764' },
+  13: { highlight: '#FB923C', base: '#EA580C', deep: '#9A3412' },
+  14: { highlight: '#22C55E', base: '#15803D', deep: '#064E3B' },
+  15: { highlight: '#BE123C', base: '#881337', deep: '#450A0A' },
 };
 
 function drawProCupSpot(
@@ -39,16 +39,30 @@ function drawProCupSpot(
     ctx.translate(cx, cy);
     ctx.scale(rx / ry, 1);
 
-    ctx.fillStyle = '#B91C1C';
+    // Subtle recessed pigment bleed halo
+    const halo = ctx.createRadialGradient(0, 0, ry * 0.65, 0, 0, ry * 1.18);
+    halo.addColorStop(0, 'rgba(153, 27, 27, 0.35)');
+    halo.addColorStop(1, 'rgba(153, 27, 27, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, ry * 1.18, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rich crimson Pro-Cup spot
+    const spotGrad = ctx.createRadialGradient(-ry * 0.2, -ry * 0.2, ry * 0.1, 0, 0, ry);
+    spotGrad.addColorStop(0, '#DC2626');
+    spotGrad.addColorStop(0.75, '#B91C1C');
+    spotGrad.addColorStop(1, '#7F1D1D');
+    ctx.fillStyle = spotGrad;
     ctx.beginPath();
     ctx.arc(0, 0, ry, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle crisp inner ring like Aramith Pro-Cup
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx.lineWidth = 1.5;
+    // Crisp Aramith inner ring accent
+    ctx.strokeStyle = 'rgba(255, 250, 240, 0.38)';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(0, 0, ry * 0.65, 0, Math.PI * 2);
+    ctx.arc(0, 0, ry * 0.62, 0, Math.PI * 2);
     ctx.stroke();
 
     ctx.restore();
@@ -56,113 +70,181 @@ function drawProCupSpot(
 }
 
 export function createBallTexture(id: number, maxAnisotropy: number): THREE.CanvasTexture {
-  const W = 1024;
-  const H = 512;
+  const W = 2048;
+  const H = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d')!;
 
-  const palette = BALL_COLORS[id] || { base: '#FFFFFF', deep: '#DDDDDD' };
+  const palette = BALL_COLORS[id] || { highlight: '#FFFFFF', base: '#F5EFE0', deep: '#DDD4BE' };
   const isStripe = id >= 9;
 
-  // High-contrast phenolic ivory background (brighter on stripes so Lisas vs Listradas read instantly)
+  // Warm phenolic ivory background with subtle pole shading for spherical richness
   const ivoryGrad = ctx.createLinearGradient(0, 0, 0, H);
-  ivoryGrad.addColorStop(0, '#F7F4EA');
-  ivoryGrad.addColorStop(0.5, '#FFFFFF');
-  ivoryGrad.addColorStop(1, '#F3EFE3');
+  ivoryGrad.addColorStop(0, '#E8DFC9');
+  ivoryGrad.addColorStop(0.18, '#FAF7EE');
+  ivoryGrad.addColorStop(0.5, '#FFFDF8');
+  ivoryGrad.addColorStop(0.82, '#FAF7EE');
+  ivoryGrad.addColorStop(1, '#E8DFC9');
 
   if (id === 0) {
     ctx.fillStyle = ivoryGrad;
     ctx.fillRect(0, 0, W, H);
 
+    // Subtle warm resin subsurface glow
+    const warmCenter = ctx.createRadialGradient(W * 0.5, H * 0.5, 40, W * 0.5, H * 0.5, W * 0.45);
+    warmCenter.addColorStop(0, 'rgba(255, 252, 242, 0.35)');
+    warmCenter.addColorStop(1, 'rgba(220, 206, 178, 0.08)');
+    ctx.fillStyle = warmCenter;
+    ctx.fillRect(0, 0, W, H);
+
     // 6 Pro-Cup spots (4 around equator + 2 mid-latitude)
-    drawProCupSpot(ctx, 0.125, 0.5, 13, W, H);
-    drawProCupSpot(ctx, 0.375, 0.5, 13, W, H);
-    drawProCupSpot(ctx, 0.625, 0.5, 13, W, H);
-    drawProCupSpot(ctx, 0.875, 0.5, 13, W, H);
-    drawProCupSpot(ctx, 0.25, 0.22, 13, W, H);
-    drawProCupSpot(ctx, 0.75, 0.78, 13, W, H);
+    drawProCupSpot(ctx, 0.125, 0.5, 25, W, H);
+    drawProCupSpot(ctx, 0.375, 0.5, 25, W, H);
+    drawProCupSpot(ctx, 0.625, 0.5, 25, W, H);
+    drawProCupSpot(ctx, 0.875, 0.5, 25, W, H);
+    drawProCupSpot(ctx, 0.25, 0.22, 25, W, H);
+    drawProCupSpot(ctx, 0.75, 0.78, 25, W, H);
   } else if (isStripe) {
     ctx.fillStyle = ivoryGrad;
     ctx.fillRect(0, 0, W, H);
 
-    // Clear, bold equatorial color band with bright pure-white upper/lower caps
-    const bandTop = 136;
-    const bandH = 240;
+    // Balanced tournament equatorial band with crisp phenolic transition
+    const bandTop = 264;
+    const bandH = 496;
     const bandGrad = ctx.createLinearGradient(0, bandTop, 0, bandTop + bandH);
     bandGrad.addColorStop(0, palette.deep);
-    bandGrad.addColorStop(0.16, palette.base);
-    bandGrad.addColorStop(0.84, palette.base);
+    bandGrad.addColorStop(0.14, palette.base);
+    bandGrad.addColorStop(0.5, palette.highlight);
+    bandGrad.addColorStop(0.86, palette.base);
     bandGrad.addColorStop(1, palette.deep);
 
     ctx.fillStyle = bandGrad;
     ctx.fillRect(0, bandTop, W, bandH);
 
-    // Crisp dark hairline border where colored band meets white ivory
-    ctx.fillStyle = 'rgba(0,0,0,0.22)';
-    ctx.fillRect(0, bandTop, W, 3);
-    ctx.fillRect(0, bandTop + bandH - 3, W, 3);
+    // Delicate resin seam where pigment band meets ivory cap
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    ctx.fillRect(0, bandTop, W, 4);
+    ctx.fillRect(0, bandTop + bandH - 4, W, 4);
+
+    ctx.fillStyle = 'rgba(255, 252, 244, 0.28)';
+    ctx.fillRect(0, bandTop - 2, W, 2);
+    ctx.fillRect(0, bandTop + bandH, W, 2);
   } else {
     const solidGrad = ctx.createLinearGradient(0, 0, 0, H);
     solidGrad.addColorStop(0, palette.deep);
     solidGrad.addColorStop(0.24, palette.base);
+    solidGrad.addColorStop(0.5, palette.highlight);
     solidGrad.addColorStop(0.76, palette.base);
     solidGrad.addColorStop(1, palette.deep);
     ctx.fillStyle = solidGrad;
     ctx.fillRect(0, 0, W, H);
   }
 
-  // Subtle resin micro-speckle for depth
-  ctx.fillStyle = 'rgba(255,255,255,0.015)';
-  for (let i = 0; i < 900; i++) {
-    ctx.fillRect((i * 197) % W, (i * 313) % H, 2, 2);
+  // Organic cast phenolic resin depth wisps (soft translucent blooms, zero harsh pixels)
+  for (let i = 0; i < 18; i++) {
+    const wx = ((i * 397 + id * 131) % W);
+    const wy = ((i * 211 + id * 73) % H);
+    const wr = 70 + (i % 5) * 35;
+    const wisp = ctx.createRadialGradient(wx, wy, 4, wx, wy, wr);
+    wisp.addColorStop(0, i % 2 === 0 ? 'rgba(255,255,255,0.032)' : 'rgba(0,0,0,0.035)');
+    wisp.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = wisp;
+    ctx.beginPath();
+    ctx.arc(wx, wy, wr, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   if (id > 0) {
-    // 4 evenly spaced equator medallions so at least 1-2 numbers always face the player cleanly
-    for (const cx of [128, 384, 640, 896]) {
-      const cy = 256;
-      const r = 80;
+    // Authentic championship 2-medallion layout (180 deg apart on equator)
+    for (const cx of [512, 1536]) {
+      const cy = 512;
+      const r = 132;
 
-      // Crisp outer dark rim for instant separation from ball color
-      ctx.fillStyle = 'rgba(0,0,0,0.34)';
+      // Soft inlaid resin bevel shadow around ivory medallion
+      const bezelShadow = ctx.createRadialGradient(cx, cy + 3, r * 0.9, cx, cy + 3, r + 14);
+      bezelShadow.addColorStop(0, 'rgba(0, 0, 0, 0.36)');
+      bezelShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = bezelShadow;
       ctx.beginPath();
-      ctx.arc(cx, cy + 2, r + 5, 0, Math.PI * 2);
+      ctx.arc(cx, cy + 3, r + 14, 0, Math.PI * 2);
       ctx.fill();
 
-      // Bright high-contrast white number disk
-      const medGrad = ctx.createRadialGradient(cx - 12, cy - 14, 10, cx, cy, r);
+      // Warm phenolic ivory number disk
+      const medGrad = ctx.createRadialGradient(cx - 22, cy - 26, 16, cx, cy, r);
       medGrad.addColorStop(0, '#FFFFFF');
-      medGrad.addColorStop(1, '#F3EFE4');
+      medGrad.addColorStop(0.72, '#FAF6EA');
+      medGrad.addColorStop(1, '#E6DEC9');
       ctx.fillStyle = medGrad;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fill();
 
-      // Crisp inner ring
-      ctx.strokeStyle = id === 8 ? '#D4A843' : '#0F172A';
-      ctx.lineWidth = id === 8 ? 5 : 3.5;
+      // Outer championship ring
+      ctx.strokeStyle = id === 8 ? '#D4A843' : '#111827';
+      ctx.lineWidth = id === 8 ? 8 : 5.5;
       ctx.beginPath();
-      ctx.arc(cx, cy, r - 6, 0, Math.PI * 2);
+      ctx.arc(cx, cy, r - 9, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Delicate inner accent hairline
+      ctx.strokeStyle = id === 8 ? 'rgba(212, 168, 67, 0.42)' : 'rgba(17, 24, 39, 0.22)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 19, 0, Math.PI * 2);
       ctx.stroke();
 
       // Bold high-contrast numeral
       ctx.fillStyle = '#090D16';
-      ctx.font = '900 92px Outfit, "Plus Jakarta Sans", sans-serif';
+      ctx.font = '800 144px Outfit, "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(String(id), cx, cy + 3);
+      ctx.fillText(String(id), cx, cy + 5);
 
-      // Clear underline bar on 6 and 9
+      // Clean underline bar on 6 and 9
       if (id === 6 || id === 9) {
-        ctx.fillRect(cx - 24, cy + 48, 48, 6);
+        ctx.fillRect(cx - 38, cy + 74, 76, 9);
       }
     }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createBallRoughnessTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const W = 512;
+  const H = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+
+  // High-value grayscale base (paired with scalar roughness ~0.09) to avoid 8-bit banding
+  ctx.fillStyle = 'rgb(168, 168, 168)';
+  ctx.fillRect(0, 0, W, H);
+
+  for (let i = 0; i < 36; i++) {
+    const x = (i * 137) % W;
+    const y = (i * 79) % H;
+    const rad = 26 + (i % 4) * 18;
+    const grad = ctx.createRadialGradient(x, y, 2, x, y, rad);
+    const tone = i % 2 === 0 ? 196 : 144;
+    grad.addColorStop(0, `rgba(${tone}, ${tone}, ${tone}, 0.25)`);
+    grad.addColorStop(1, `rgba(${tone}, ${tone}, ${tone}, 0)`);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = maxAnisotropy;
   tex.needsUpdate = true;
   return tex;
@@ -271,6 +353,55 @@ export function createFeltTexture(
   return tex;
 }
 
+export function createFeltBumpTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const S = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = 'rgb(128, 128, 128)';
+  ctx.fillRect(0, 0, S, S);
+
+  // Fine cross-woven worsted wool nap micro-relief
+  for (let i = 0; i < 9500; i++) {
+    const x = (i * 197) % S;
+    const y = (i * 131 + Math.floor(i / 32) * 5) % S;
+    const bright = i % 2 === 0;
+    ctx.fillStyle = bright ? 'rgba(220, 220, 220, 0.24)' : 'rgba(56, 56, 56, 0.24)';
+    ctx.fillRect(x, y, bright ? 2 : 1, bright ? 1 : 2);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 1.5);
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createParticleGlowTexture(): THREE.CanvasTexture {
+  const S = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createRadialGradient(S * 0.5, S * 0.5, 1, S * 0.5, S * 0.5, S * 0.5);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+  grad.addColorStop(0.32, 'rgba(255, 255, 255, 0.65)');
+  grad.addColorStop(0.7, 'rgba(255, 255, 255, 0.14)');
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, S, S);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function createWoodTexture(railHex: string, maxAnisotropy: number): THREE.CanvasTexture {
   const S = 512;
   const canvas = document.createElement('canvas');
@@ -314,23 +445,23 @@ export function createLeatherTexture(maxAnisotropy: number): THREE.CanvasTexture
   canvas.height = S;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#151417';
+  ctx.fillStyle = '#181416';
   ctx.fillRect(0, 0, S, S);
 
-  // Pebbled grain
-  for (let i = 0; i < 3200; i++) {
+  // Pebbled saddle leather grain
+  for (let i = 0; i < 3600; i++) {
     const x = (i * 73) % S;
     const y = (i * 139) % S;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.28)';
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,245,230,0.055)' : 'rgba(0,0,0,0.3)';
     ctx.beginPath();
-    ctx.arc(x, y, 1.6, 0, Math.PI * 2);
+    ctx.arc(x, y, 1.5, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  // Subtle double-stitched seam along edges
-  ctx.strokeStyle = 'rgba(212, 168, 67, 0.35)';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([7, 5]);
+  // Crisp gold/saddle-tan double-stitched seam
+  ctx.strokeStyle = 'rgba(212, 168, 67, 0.48)';
+  ctx.lineWidth = 2.2;
+  ctx.setLineDash([8, 5]);
   ctx.strokeRect(10, 10, S - 20, S - 20);
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -338,6 +469,123 @@ export function createLeatherTexture(maxAnisotropy: number): THREE.CanvasTexture
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createPocketNetTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const W = 512;
+  const H = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d')!;
+
+  // Transparent background so diamond openings let you see the balls inside the net
+  ctx.clearRect(0, 0, W, H);
+
+  // Upper mounting collar band tucked under slate pocket liner (y = 0 .. 18)
+  ctx.fillStyle = '#1E1713';
+  ctx.fillRect(0, 0, W, 18);
+  ctx.strokeStyle = 'rgba(212, 168, 67, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([7, 5]);
+  ctx.beginPath();
+  ctx.moveTo(0, 11);
+  ctx.lineTo(W, 11);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Open braided diamond-mesh cord lattice (y = 16 .. 228)
+  const netTop = 16;
+  const netBottom = 228;
+  const netH = netBottom - netTop;
+  const step = 32;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, netTop, W, netH);
+  ctx.clip();
+
+  const drawLattice = (strokeStyle: string, lineWidth: number) => {
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
+    for (let x = -W; x < W * 2; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, netTop);
+      ctx.lineTo(x + netH, netBottom);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(x + netH, netTop);
+      ctx.lineTo(x, netBottom);
+      ctx.stroke();
+    }
+  };
+
+  drawLattice('#2B2219', 6.4);
+  drawLattice('#CBBAA0', 4.0);
+  drawLattice('#EDE3D2', 1.6);
+
+  // Braided cord knots at diamond crossings
+  for (let x = 0; x <= W; x += step) {
+    for (let y = netTop; y <= netBottom; y += step) {
+      ctx.fillStyle = '#2B2219';
+      ctx.beginPath();
+      ctx.arc(x, y, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#E6D8C2';
+      ctx.beginPath();
+      ctx.arc(x, y, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // Bottom woven drawstring cord gather & leather cinch pad (y = 226 .. 256)
+  const cupGrad = ctx.createLinearGradient(0, 224, 0, H);
+  cupGrad.addColorStop(0, '#B9A68B');
+  cupGrad.addColorStop(0.32, '#4A3C2E');
+  cupGrad.addColorStop(0.65, '#241B16');
+  cupGrad.addColorStop(1, '#140F0C');
+  ctx.fillStyle = cupGrad;
+  ctx.fillRect(0, 226, W, H - 226);
+
+  ctx.strokeStyle = '#EDE3D2';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(0, 229);
+  ctx.lineTo(W, 229);
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.anisotropy = maxAnisotropy;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createPocketAoTexture(): THREE.CanvasTexture {
+  const S = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d')!;
+  const half = S * 0.5;
+
+  const grad = ctx.createRadialGradient(half, half, half * 0.58, half, half, half - 2);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.52)');
+  grad.addColorStop(0.45, 'rgba(0, 0, 0, 0.22)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, S, S);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
@@ -725,12 +973,12 @@ export function createBallShadowTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   const half = S * 0.5;
 
-  // Smooth multi-stop contact AO gradient that hits zero alpha well inside the quad edges
-  const grad = ctx.createRadialGradient(half, half, 4, half, half, half - 14);
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
-  grad.addColorStop(0.28, 'rgba(0, 0, 0, 0.45)');
-  grad.addColorStop(0.58, 'rgba(0, 0, 0, 0.16)');
-  grad.addColorStop(0.84, 'rgba(0, 0, 0, 0.03)');
+  // Smooth multi-stop contact AO gradient with dense tangent core + soft penumbra
+  const grad = ctx.createRadialGradient(half, half, 2, half, half, half - 12);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.86)');
+  grad.addColorStop(0.24, 'rgba(0, 0, 0, 0.56)');
+  grad.addColorStop(0.52, 'rgba(0, 0, 0, 0.22)');
+  grad.addColorStop(0.8, 'rgba(0, 0, 0, 0.04)');
   grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, S, S);

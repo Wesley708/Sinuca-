@@ -119,6 +119,25 @@ function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'id';
 }
 
+function loadLocalCampaignStage(uid: string): number {
+  try {
+    const raw = localStorage.getItem(`sinuca_royale_campaign_v1_${uid}`);
+    const parsed = Number(raw || '1');
+    return Number.isFinite(parsed) ? Math.max(1, Math.min(100, Math.round(parsed))) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function saveLocalCampaignStage(uid: string, stage: number): void {
+  try {
+    const clean = Math.max(1, Math.min(100, Math.round(stage || 1)));
+    localStorage.setItem(`sinuca_royale_campaign_v1_${uid}`, String(clean));
+  } catch {
+    // Ignore storage error
+  }
+}
+
 export async function ensurePlayerDocuments(user: User): Promise<{
   profile: PlayerProfile;
   prefs: UserPreferences;
@@ -150,6 +169,7 @@ export async function ensurePlayerDocuments(user: User): Promise<{
         dailyRewardStreak: Number(data.dailyRewardStreak || 0),
         lastDailyClaimDay: String(data.lastDailyClaimDay || ''),
         tournamentPoints: Number(data.tournamentPoints || 0),
+        campaignStage: loadLocalCampaignStage(uid),
       };
     }
   } catch (err) {
@@ -158,6 +178,7 @@ export async function ensurePlayerDocuments(user: User): Promise<{
 
   if (!profile) {
     const displayName = (user.displayName || 'Jogador Clube').slice(0, 40);
+    const localStage = loadLocalCampaignStage(uid);
     profile = {
       uid,
       displayName,
@@ -176,11 +197,13 @@ export async function ensurePlayerDocuments(user: User): Promise<{
       dailyRewardStreak: 0,
       lastDailyClaimDay: '',
       tournamentPoints: 0,
+      campaignStage: localStage,
     };
 
     try {
+      const { campaignStage: _localOnlyStage, ...firestoreProfile } = profile;
       await setDoc(doc(db, 'players', uid), {
-        ...profile,
+        ...firestoreProfile,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -222,6 +245,7 @@ export async function ensurePlayerDocuments(user: User): Promise<{
 
 export async function savePlayerProfile(profile: PlayerProfile): Promise<void> {
   const uid = sanitizeId(profile.uid);
+  saveLocalCampaignStage(uid, profile.campaignStage);
   const path = `players/${uid}`;
   try {
     await updateDoc(doc(db, 'players', uid), {
@@ -289,6 +313,7 @@ export async function fetchGlobalLeaderboard(maxRows = 25): Promise<PlayerProfil
         dailyRewardStreak: Number(data.dailyRewardStreak || 0),
         lastDailyClaimDay: String(data.lastDailyClaimDay || ''),
         tournamentPoints: Number(data.tournamentPoints || 0),
+        campaignStage: Math.max(1, Number(data.campaignStage || 1)),
       };
     });
   } catch (err) {
@@ -299,11 +324,13 @@ export async function fetchGlobalLeaderboard(maxRows = 25): Promise<PlayerProfil
 export async function recordMatchHistory(record: MatchRecord): Promise<void> {
   const cleanId = sanitizeId(record.matchId);
   const path = `matches/${cleanId}`;
+  const firestoreMode =
+    record.mode === 'campaign' ? 'bot_hard' : record.mode;
   try {
     await setDoc(doc(db, 'matches', cleanId), {
       matchId: cleanId,
       ownerId: sanitizeId(record.ownerId),
-      mode: record.mode,
+      mode: firestoreMode,
       opponentName: record.opponentName.slice(0, 40),
       won: Boolean(record.won),
       eloDelta: Math.max(-200, Math.min(200, Math.round(record.eloDelta))),

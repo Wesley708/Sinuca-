@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Coins,
   Copy,
+  Flag,
   Gift,
   Globe,
   KeyRound,
@@ -23,6 +24,7 @@ import {
 import { useFullscreen } from '../hooks/useFullscreen';
 import {
   ACHIEVEMENTS_CATALOG,
+  CAMPAIGN_STAGES,
   CUE_CATALOG,
   DAILY_REWARD_AMOUNTS,
   RANK_TIERS,
@@ -59,6 +61,7 @@ interface PlayViewProps {
   waitingQueueMode: string | null;
   activeRoom: MultiplayerRoomState | null;
   onStartBotMatch: (mode: GameMode) => void;
+  onStartCampaignStage: (stageNumber: number) => void;
   onCreateOnlineRoom: (mode: 'online_ranked' | 'online_casual', isPrivate: boolean) => void;
   onJoinOnlineRoom: (code: string) => void;
   onJoinQueue: (mode: 'online_ranked' | 'online_casual') => void;
@@ -67,7 +70,7 @@ interface PlayViewProps {
   onClaimDailyReward: () => void;
 }
 
-type PlayTab = 'bot' | 'online' | 'room';
+type PlayTab = 'campaign' | 'bot' | 'online' | 'room';
 
 export const PlayView: React.FC<PlayViewProps> = ({
   profile,
@@ -75,6 +78,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   waitingQueueMode,
   activeRoom,
   onStartBotMatch,
+  onStartCampaignStage,
   onCreateOnlineRoom,
   onJoinOnlineRoom,
   onJoinQueue,
@@ -82,7 +86,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   onLeaveRoom,
   onClaimDailyReward,
 }) => {
-  const [playTab, setPlayTab] = useState<PlayTab>('bot');
+  const [playTab, setPlayTab] = useState<PlayTab>('campaign');
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [openRooms, setOpenRooms] = useState<PublicRoomSummary[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
@@ -91,6 +95,10 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   const equippedCue = getCueById(profile.equippedCueId);
   const equippedTable = getTableById(profile.equippedTableId);
+  const unlockedCampaignStage = Math.max(1, profile.campaignStage || 1);
+  const activeCampaignTarget = Math.min(CAMPAIGN_STAGES.length, unlockedCampaignStage);
+  const clearedCampaignCount = Math.min(CAMPAIGN_STAGES.length, unlockedCampaignStage - 1);
+  const campaignCompleted = unlockedCampaignStage > CAMPAIGN_STAGES.length;
   const todayKey = getTodayKey();
   const canClaimDaily = profile.lastDailyClaimDay !== todayKey;
   const currentDayIdx = profile.dailyRewardStreak % 7;
@@ -158,6 +166,14 @@ export const PlayView: React.FC<PlayViewProps> = ({
                 ·
               </span>
               <span className="text-slate-200 font-medium">{equippedTable.name}</span>
+              <span className="mx-2" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-[#D4A843] font-medium">
+                {campaignCompleted
+                  ? 'Campanha 10/10'
+                  : `Campanha R${activeCampaignTarget}/10`}
+              </span>
             </div>
 
             <div className="flex items-center gap-2.5">
@@ -182,11 +198,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => onStartBotMatch('bot_medium')}
+                onClick={() => onStartCampaignStage(activeCampaignTarget)}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A843] text-[#0B0E11] text-sm font-semibold hover:bg-[#E2B955] transition-colors whitespace-nowrap"
               >
                 <Play className="w-4 h-4 fill-current" />
-                Jogar Agora
+                {campaignCompleted ? 'Jogar Final' : `Rodada ${activeCampaignTarget}`}
               </button>
             </div>
           </div>
@@ -196,10 +212,11 @@ export const PlayView: React.FC<PlayViewProps> = ({
         <div className="lg:col-span-5 bg-[#141A22] border border-white/8 rounded-2xl p-6 flex flex-col justify-between gap-5">
           <div className="space-y-4">
             {/* Segmented Switch */}
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B0E11] border border-white/8 rounded-xl">
+            <div className="grid grid-cols-4 gap-1 p-1 bg-[#0B0E11] border border-white/8 rounded-xl">
               {(
                 [
-                  ['bot', 'Contra Bot', Bot],
+                  ['campaign', 'Campanha', Flag],
+                  ['bot', 'Bot', Bot],
                   ['online', 'Online', Globe],
                   ['room', 'Sala', KeyRound],
                 ] as const
@@ -208,17 +225,97 @@ export const PlayView: React.FC<PlayViewProps> = ({
                   key={id}
                   type="button"
                   onClick={() => setPlayTab(id)}
-                  className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     effectiveTab === id
                       ? 'bg-[#D4A843] text-[#0B0E11]'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   {label}
                 </button>
               ))}
             </div>
+
+            {/* Tab 0: Progressive 10-Round Campaign */}
+            {effectiveTab === 'campaign' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-300 font-medium">
+                    {campaignCompleted
+                      ? 'Circuito do Clube Concluído'
+                      : `Circuito do Clube · ${clearedCampaignCount}/10 vencidas`}
+                  </span>
+                  <span className="font-mono-num text-[#D4A843] font-semibold">
+                    {Math.round((clearedCampaignCount / CAMPAIGN_STAGES.length) * 100)}%
+                  </span>
+                </div>
+                <div className="h-1.5 bg-[#0B0E11] rounded-full overflow-hidden border border-white/8">
+                  <div
+                    className="h-full bg-[#D4A843] transition-all"
+                    style={{ width: `${(clearedCampaignCount / CAMPAIGN_STAGES.length) * 100}%` }}
+                  />
+                </div>
+
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {CAMPAIGN_STAGES.map((st) => {
+                    const cleared = st.stage < unlockedCampaignStage;
+                    const isCurrent = st.stage === activeCampaignTarget && !campaignCompleted;
+                    const locked = st.stage > unlockedCampaignStage;
+                    return (
+                      <button
+                        key={st.stage}
+                        type="button"
+                        disabled={locked}
+                        onClick={() => onStartCampaignStage(st.stage)}
+                        className={`w-full rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-left border transition-colors ${
+                          locked
+                            ? 'bg-[#0B0E11]/60 border-white/5 opacity-55 cursor-not-allowed'
+                            : isCurrent
+                              ? 'bg-[#0B0E11] border-[#D4A843]/70 hover:border-[#D4A843]'
+                              : 'bg-[#0B0E11] border-white/8 hover:border-emerald-500/50'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`text-[11px] font-mono-num font-bold ${
+                                isCurrent
+                                  ? 'text-[#D4A843]'
+                                  : cleared
+                                    ? 'text-emerald-400'
+                                    : 'text-slate-500'
+                              }`}
+                            >
+                              R{st.stage}
+                            </span>
+                            <span className="text-xs font-semibold text-white truncate">
+                              {st.opponentName}
+                            </span>
+                            <span className="text-[10px] font-mono-num text-slate-400">
+                              {st.opponentElo} Elo
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate">
+                            {st.title} · +{st.rewardCoins} moedas
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 flex items-center gap-1.5">
+                          {locked ? (
+                            <Lock className="w-3.5 h-3.5 text-slate-500" />
+                          ) : cleared ? (
+                            <Check className="w-4 h-4 text-emerald-400" />
+                          ) : (
+                            <ChevronRight className="w-4 h-4 text-[#D4A843]" />
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Tab 1: Bot Difficulties */}
             {effectiveTab === 'bot' && (

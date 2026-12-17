@@ -37,6 +37,40 @@ export interface PhysicsBall {
   potted: boolean;
   pocketProgress: number;
   targetPocketId: number | null;
+  pocketSlot: number;
+}
+
+export function findNearestPocketId(x: number, z: number): number {
+  let bestId = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < POCKETS.length; i++) {
+    const d = Math.hypot(POCKETS[i].x - x, POCKETS[i].z - z);
+    if (d < bestDist) {
+      bestDist = d;
+      bestId = POCKETS[i].id;
+    }
+  }
+  return bestId;
+}
+
+export function getPocketBallRestPosition(
+  pocketId: number,
+  slot: number,
+): { x: number; y: number; z: number } {
+  const p = POCKETS[pocketId] ?? POCKETS[0];
+  const s = Math.max(0, slot);
+  if (s === 0) {
+    return { x: p.x, y: -0.194, z: p.z };
+  }
+  const angle = s * 2.39996 + pocketId * 0.85;
+  const rOff = s >= 3 ? 0.011 : 0.013;
+  const restY =
+    s === 1 ? -0.140 : s === 2 ? -0.088 : Math.min(-0.048, -0.194 + s * 0.048);
+  return {
+    x: p.x + Math.cos(angle) * rOff,
+    y: restY,
+    z: p.z + Math.sin(angle) * rOff,
+  };
 }
 
 export interface PhysicsEvents {
@@ -69,6 +103,7 @@ export function createRackBalls(): PhysicsBall[] {
     potted: false,
     pocketProgress: 0,
     targetPocketId: null,
+    pocketSlot: 0,
   });
 
   // Regulation 8-ball rack: 8 in center (row 2, col 1), solid & stripe on rear corners
@@ -119,6 +154,7 @@ export function createRackBalls(): PhysicsBall[] {
         potted: false,
         pocketProgress: 0,
         targetPocketId: null,
+        pocketSlot: 0,
       });
     }
   }
@@ -213,12 +249,27 @@ export function stepPhysics(
       const b = balls[i];
       if (b.potted) {
         if (b.pocketProgress < 1 && b.targetPocketId !== null) {
-          const p = POCKETS[b.targetPocketId];
-          b.x += (p.x - b.x) * Math.min(1, subDt * 14);
-          b.z += (p.z - b.z) * Math.min(1, subDt * 14);
-          b.vy -= g * subDt * 1.4;
+          const rest = getPocketBallRestPosition(b.targetPocketId, b.pocketSlot);
+          b.x += (rest.x - b.x) * Math.min(1, subDt * 12);
+          b.z += (rest.z - b.z) * Math.min(1, subDt * 12);
+          b.vy -= g * subDt * 1.15;
           b.y += b.vy * subDt;
-          b.pocketProgress = Math.min(1, b.pocketProgress + subDt * 2.2);
+          b.wx *= Math.max(0, 1 - subDt * 6);
+          b.wy *= Math.max(0, 1 - subDt * 6);
+          b.wz *= Math.max(0, 1 - subDt * 6);
+          if (b.y <= rest.y) {
+            b.y = rest.y;
+            if (b.vy < -0.22) {
+              b.vy = -b.vy * 0.26;
+            } else {
+              b.vy = 0;
+              b.x = rest.x;
+              b.z = rest.z;
+              b.pocketProgress = 1;
+            }
+          } else {
+            b.pocketProgress = Math.min(0.92, b.pocketProgress + subDt * 1.8);
+          }
         }
         continue;
       }
@@ -239,10 +290,18 @@ export function stepPhysics(
         }
 
         if (dist < p.radius - BALL_RADIUS * 0.02) {
+          let existingInPocket = 0;
+          for (let k = 0; k < balls.length; k++) {
+            const other = balls[k];
+            if (other.id !== b.id && other.potted && other.targetPocketId === p.id) {
+              existingInPocket++;
+            }
+          }
           b.potted = true;
           b.targetPocketId = p.id;
+          b.pocketSlot = existingInPocket;
           b.pocketProgress = 0;
-          b.vy = -0.34;
+          b.vy = -0.28;
           b.vx *= 0.25;
           b.vz *= 0.25;
           if (!tracker.pottedBallIds.includes(b.id)) {
@@ -496,6 +555,33 @@ export interface AimPrediction {
   targetDirZ: number;
   cueDeflectX: number;
   cueDeflectZ: number;
+  willPotPocketId: number | null;
+  cueScratchRisk: boolean;
+}
+
+function findPocketAlongRay(
+  ox: number,
+  oz: number,
+  dirX: number,
+  dirZ: number,
+  maxRailDist: number,
+): { pocketId: number; dist: number } | null {
+  let bestPocketId: number | null = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < POCKETS.length; i++) {
+    const p = POCKETS[i];
+    const pcx = p.x - ox;
+    const pcz = p.z - oz;
+    const proj = pcx * dirX + pcz * dirZ;
+    if (proj <= 0.01 || proj > maxRailDist + 0.068) continue;
+    const perpSq = pcx * pcx + pcz * pcz - proj * proj;
+    const captureR = p.radius - BALL_RADIUS * 0.08;
+    if (perpSq < captureR * captureR && proj < bestDist) {
+      bestDist = proj;
+      bestPocketId = p.id;
+    }
+  }
+  return bestPocketId !== null ? { pocketId: bestPocketId, dist: bestDist } : null;
 }
 
 export function predictAimTrajectory(
@@ -515,6 +601,8 @@ export function predictAimTrajectory(
       targetDirZ: 0,
       cueDeflectX: 0,
       cueDeflectZ: 0,
+      willPotPocketId: null,
+      cueScratchRisk: false,
     };
   }
 
@@ -550,20 +638,24 @@ export function predictAimTrajectory(
     }
   }
 
-  const cueEndX = cue.x + dx * minT;
-  const cueEndZ = cue.z + dz * minT;
-
   if (!hitBall) {
+    const directPocket = findPocketAlongRay(cue.x, cue.z, dx, dz, minT);
+    const endT = directPocket ? directPocket.dist : minT;
     return {
-      cueEndX,
-      cueEndZ,
+      cueEndX: cue.x + dx * endT,
+      cueEndZ: cue.z + dz * endT,
       hitBallId: null,
       targetDirX: 0,
       targetDirZ: 0,
       cueDeflectX: 0,
       cueDeflectZ: 0,
+      willPotPocketId: null,
+      cueScratchRisk: directPocket !== null,
     };
   }
+
+  const cueEndX = cue.x + dx * minT;
+  const cueEndZ = cue.z + dz * minT;
 
   const nx = hitBall.x - cueEndX;
   const nz = hitBall.z - cueEndZ;
@@ -585,22 +677,56 @@ export function predictAimTrajectory(
     defZ /= defLen;
   }
 
-  const baseGuide = 0.55 + (precisionLevel / 10) * 1.15;
-  let targetT = baseGuide;
+  // Compute unobstructed rail & next-ball travel distance for the target ball
+  let railT = 3.0;
   if (targetDirX > 1e-6) {
-    targetT = Math.min(targetT, (TABLE_HALF_L - BALL_RADIUS - hitBall.x) / targetDirX);
+    railT = Math.min(railT, (TABLE_HALF_L - BALL_RADIUS - hitBall.x) / targetDirX);
   } else if (targetDirX < -1e-6) {
-    targetT = Math.min(targetT, (-TABLE_HALF_L + BALL_RADIUS - hitBall.x) / targetDirX);
+    railT = Math.min(railT, (-TABLE_HALF_L + BALL_RADIUS - hitBall.x) / targetDirX);
   }
   if (targetDirZ > 1e-6) {
-    targetT = Math.min(targetT, (TABLE_HALF_W - BALL_RADIUS - hitBall.z) / targetDirZ);
+    railT = Math.min(railT, (TABLE_HALF_W - BALL_RADIUS - hitBall.z) / targetDirZ);
   } else if (targetDirZ < -1e-6) {
-    targetT = Math.min(targetT, (-TABLE_HALF_W + BALL_RADIUS - hitBall.z) / targetDirZ);
+    railT = Math.min(railT, (-TABLE_HALF_W + BALL_RADIUS - hitBall.z) / targetDirZ);
   }
-  targetT = Math.max(0.08, targetT);
 
-  const deflectLenScale = 0.42 + Math.abs(spinY) * 0.28;
-  const deflectT = Math.min(0.68, baseGuide * deflectLenScale);
+  let nextBallT = railT;
+  for (let i = 0; i < balls.length; i++) {
+    const other = balls[i];
+    if (other.id === 0 || other.id === hitBall.id || other.potted) continue;
+    const ocx = other.x - hitBall.x;
+    const ocz = other.z - hitBall.z;
+    const proj = ocx * targetDirX + ocz * targetDirZ;
+    if (proj <= 0) continue;
+    const distSq = ocx * ocx + ocz * ocz - proj * proj;
+    if (distSq < r2Sq) {
+      const thc = Math.sqrt(r2Sq - distSq);
+      const t = proj - thc;
+      if (t > 0 && t < nextBallT) {
+        nextBallT = t;
+      }
+    }
+  }
+
+  const pocketHit = findPocketAlongRay(hitBall.x, hitBall.z, targetDirX, targetDirZ, railT);
+  const willPot = pocketHit !== null && pocketHit.dist <= nextBallT + 0.04;
+  const baseGuide = 0.95 + (precisionLevel / 10) * 1.45;
+  const targetT = willPot
+    ? pocketHit.dist
+    : Math.max(0.08, Math.min(baseGuide, nextBallT));
+
+  // Check cue-ball deflection distance & scratch risk
+  let deflectRailT = 3.0;
+  if (defX > 1e-6) deflectRailT = Math.min(deflectRailT, (TABLE_HALF_L - BALL_RADIUS - cueEndX) / defX);
+  else if (defX < -1e-6) deflectRailT = Math.min(deflectRailT, (-TABLE_HALF_L + BALL_RADIUS - cueEndX) / defX);
+  if (defZ > 1e-6) deflectRailT = Math.min(deflectRailT, (TABLE_HALF_W - BALL_RADIUS - cueEndZ) / defZ);
+  else if (defZ < -1e-6) deflectRailT = Math.min(deflectRailT, (-TABLE_HALF_W + BALL_RADIUS - cueEndZ) / defZ);
+
+  const deflectPocket =
+    defLen > 0.05 ? findPocketAlongRay(cueEndX, cueEndZ, defX, defZ, deflectRailT) : null;
+  const deflectLenScale = 0.44 + Math.abs(spinY) * 0.28;
+  const deflectT = Math.min(deflectRailT, Math.min(0.72, baseGuide * deflectLenScale));
+
   return {
     cueEndX,
     cueEndZ,
@@ -609,6 +735,8 @@ export function predictAimTrajectory(
     targetDirZ: targetDirZ * targetT,
     cueDeflectX: defX * deflectT,
     cueDeflectZ: defZ * deflectT,
+    willPotPocketId: willPot ? pocketHit.pocketId : null,
+    cueScratchRisk: deflectPocket !== null && deflectPocket.dist <= deflectT + 0.25,
   };
 }
 
@@ -640,6 +768,41 @@ export function isValidCueBallPlacement(
     if (dx * dx + dz * dz < minDistSq) return false;
   }
   return true;
+}
+
+export function clampValidCueBallSpot(
+  balls: PhysicsBall[],
+  rawX: number,
+  rawZ: number,
+  behindHeadstringOnly: boolean,
+): { x: number; z: number } | null {
+  const minX = -TABLE_HALF_L + BALL_RADIUS + 0.006;
+  const maxX = behindHeadstringOnly ? HEADSTRING_X : TABLE_HALF_L - BALL_RADIUS - 0.006;
+  const maxZ = TABLE_HALF_W - BALL_RADIUS - 0.006;
+
+  let cx = Math.max(minX, Math.min(maxX, rawX));
+  let cz = Math.max(-maxZ, Math.min(maxZ, rawZ));
+  const minDist = BALL_RADIUS * 2.06;
+
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < balls.length; i++) {
+      const b = balls[i];
+      if (b.id === 0 || b.potted) continue;
+      const dx = cx - b.x;
+      const dz = cz - b.z;
+      const d = Math.hypot(dx, dz);
+      if (d < minDist) {
+        const nx = d > 1e-5 ? dx / d : 1;
+        const nz = d > 1e-5 ? dz / d : 0;
+        cx = b.x + nx * minDist;
+        cz = b.z + nz * minDist;
+      }
+    }
+    cx = Math.max(minX, Math.min(maxX, cx));
+    cz = Math.max(-maxZ, Math.min(maxZ, cz));
+  }
+
+  return isValidCueBallPlacement(balls, cx, cz, behindHeadstringOnly) ? { x: cx, z: cz } : null;
 }
 
 export function findSafeCueBallSpot(balls: PhysicsBall[], behindHeadstringOnly = false): { x: number; z: number } {

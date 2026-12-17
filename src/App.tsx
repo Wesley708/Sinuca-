@@ -7,6 +7,7 @@ import {
   DAILY_REWARD_AMOUNTS,
   TABLE_CATALOG,
   calculateEloDelta,
+  getCampaignStage,
   getTierForElo,
   getTodayKey,
 } from './data/catalog';
@@ -51,7 +52,13 @@ const LOCAL_GUEST_KEY = 'sinuca_royale_guest_profile_v1';
 function createDefaultGuestProfile(): PlayerProfile {
   try {
     const raw = localStorage.getItem(LOCAL_GUEST_KEY);
-    if (raw) return JSON.parse(raw) as PlayerProfile;
+    if (raw) {
+      const parsed = JSON.parse(raw) as PlayerProfile;
+      return {
+        ...parsed,
+        campaignStage: Math.max(1, Number(parsed.campaignStage || 1)),
+      };
+    }
   } catch {
     // Ignore storage error
   }
@@ -74,6 +81,7 @@ function createDefaultGuestProfile(): PlayerProfile {
     dailyRewardStreak: 0,
     lastDailyClaimDay: '',
     tournamentPoints: 0,
+    campaignStage: 1,
   };
   try {
     localStorage.setItem(LOCAL_GUEST_KEY, JSON.stringify(profile));
@@ -105,6 +113,7 @@ export default function App() {
   const [activeMatch, setActiveMatch] = useState<{
     mode: GameMode;
     room: MultiplayerRoomState | null;
+    campaignStageNumber?: number;
   } | null>(null);
 
   const [toast, setToast] = useState<{ title: string; subtitle: string } | null>(null);
@@ -239,6 +248,7 @@ export default function App() {
     tryUnlock('ach_cue_collector', candidate.unlockedCueIds.length >= 3);
     tryUnlock('ach_table_patron', candidate.unlockedTableIds.length >= 2);
     tryUnlock('ach_gold_rank', candidate.elo >= 1250);
+    tryUnlock('ach_campaign_champion', (candidate.campaignStage || 1) >= 11);
 
     if (newlyUnlocked.length > 0) {
       audioEngine.playAchievementChime();
@@ -349,6 +359,7 @@ export default function App() {
     const isRankedImpact =
       result.mode === 'online_ranked' ||
       result.mode === 'tournament' ||
+      result.mode === 'campaign' ||
       result.mode === 'bot_hard' ||
       result.mode === 'bot_medium';
     const eloDelta = isRankedImpact
@@ -361,8 +372,13 @@ export default function App() {
       : 0;
 
     const nextElo = Math.max(100, profile.elo + eloDelta);
-    const rewardCoins = result.won ? 180 : 45;
+    const rewardCoins = result.rewardCoins ?? (result.won ? 180 : 45);
     const tPointsDelta = result.mode === 'tournament' ? (result.won ? 100 : 25) : 0;
+    const currentCampaignStage = Math.max(1, profile.campaignStage || 1);
+    const nextCampaignStage =
+      result.mode === 'campaign' && result.won && result.campaignStageNumber
+        ? Math.max(currentCampaignStage, Math.min(11, result.campaignStageNumber + 1))
+        : currentCampaignStage;
 
     let next: PlayerProfile = {
       ...profile,
@@ -373,6 +389,7 @@ export default function App() {
       streak: result.won ? profile.streak + 1 : 0,
       coins: profile.coins + rewardCoins,
       tournamentPoints: profile.tournamentPoints + tPointsDelta,
+      campaignStage: nextCampaignStage,
     };
 
     next = evaluateAndUnlockAchievements(next, {
@@ -418,12 +435,20 @@ export default function App() {
   };
 
   if (activeMatch) {
+    const activeCampaignStage =
+      activeMatch.mode === 'campaign' && activeMatch.campaignStageNumber
+        ? getCampaignStage(activeMatch.campaignStageNumber)
+        : null;
     return (
       <MatchArena
         profile={profile}
         prefs={prefs}
         mode={activeMatch.mode}
         room={activeMatch.room}
+        campaignStage={activeCampaignStage}
+        onAdvanceCampaignStage={(nextStageNumber) => {
+          setActiveMatch({ mode: 'campaign', room: null, campaignStageNumber: nextStageNumber });
+        }}
         onUpdatePrefs={handleUpdatePrefs}
         onMatchFinished={(res) => void handleMatchFinished(res)}
         onExit={() => {
@@ -531,6 +556,15 @@ export default function App() {
               audioEngine.unlock();
               if (prefs.musicVolume > 0) audioEngine.startAmbientMusic();
               setActiveMatch({ mode, room: null });
+            }}
+            onStartCampaignStage={(stageNumber) => {
+              audioEngine.unlock();
+              if (prefs.musicVolume > 0) audioEngine.startAmbientMusic();
+              setActiveMatch({
+                mode: 'campaign',
+                room: null,
+                campaignStageNumber: stageNumber,
+              });
             }}
             onCreateOnlineRoom={(mode, isPrivate) => {
               audioEngine.unlock();

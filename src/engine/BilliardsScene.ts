@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { BallGroup, BallSnapshot, CueSpec, TableSpec } from '../types/game';
 import { audioEngine } from './audio';
 import {
@@ -12,7 +16,8 @@ import {
   applyShotImpulse,
   createRackBalls,
   exportBallSnapshots,
-  isValidCueBallPlacement,
+  findNearestPocketId,
+  getPocketBallRestPosition,
   predictAimTrajectory,
   stepPhysics,
   type PhysicsBall,
@@ -26,12 +31,14 @@ import {
   type ResourceTracker,
 } from './models';
 import {
+  createBallRoughnessTexture,
   createBallShadowTexture,
   createBallTexture,
   createCueButtTexture,
   createCueShaftTexture,
   createCueWrapTexture,
   createFeltTexture,
+  createParticleGlowTexture,
   createWoodTexture,
 } from './textures';
 
@@ -55,6 +62,24 @@ interface ImpactRipple {
   age: number;
   maxAge: number;
 }
+
+interface BurstParticle {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  r: number;
+  g: number;
+  b: number;
+  age: number;
+  maxAge: number;
+  active: boolean;
+}
+
+const MAX_BURST_PARTICLES = 72;
+const DUST_COUNT = 85;
 
 // Reusable scratch math objects (zero GC in render loop)
 const _axis = new THREE.Vector3();
@@ -86,6 +111,7 @@ function detectSoftwareGl(): boolean {
 export class BilliardsScene {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
@@ -107,8 +133,8 @@ export class BilliardsScene {
   private currentTable: TableSpec;
   private callbacks: SceneCallbacks;
 
-  private feltMaterial: THREE.MeshStandardMaterial | null = null;
-  private cushionFeltMaterial: THREE.MeshStandardMaterial | null = null;
+  private feltMaterial: THREE.MeshPhysicalMaterial | null = null;
+  private cushionFeltMaterial: THREE.MeshPhysicalMaterial | null = null;
   private railMaterial: THREE.MeshPhysicalMaterial | null = null;
   private pocketMetalMaterial: THREE.MeshStandardMaterial | null = null;
 
@@ -122,10 +148,17 @@ export class BilliardsScene {
   private deflectBeam!: THREE.Mesh;
   private ghostCircle!: THREE.Mesh;
   private ghostSphere!: THREE.Mesh;
+  private ghostCenterDot!: THREE.Mesh;
+  private pocketTargetRing!: THREE.Mesh;
   private placementRing!: THREE.Mesh;
   private powerRing!: THREE.Mesh;
   private impactRipples: ImpactRipple[] = [];
   private rippleGeo!: THREE.RingGeometry;
+  private dustPoints: THREE.Points | null = null;
+  private dustSpeeds: Float32Array | null = null;
+  private burstPoints: THREE.Points | null = null;
+  private burstParticles: BurstParticle[] = [];
+  private burstCursor = 0;
 
   private aimAngle = 0;
   private shotViewAngle = 0;
@@ -152,7 +185,6 @@ export class BilliardsScene {
 
   private canControl = true;
   private ballInHand = false;
-  private behindHeadstringOnly = false;
   private playableGroup: BallGroup = null;
   private eightBallLegal = false;
   private cameraPreset: CameraPreset = 'dynamic';
@@ -162,13 +194,16 @@ export class BilliardsScene {
   // Direct cue & table interaction state
   private isPullingCue = false;
   private isDraggingAim = false;
-  private isDraggingCueBall = false;
+  private dragLock: 'none' | 'aim' | 'pull' = 'none';
   private isHoveringCue = false;
   private precisionAim = false;
+  private lastAimHitsLegalBall = false;
+  private isSpaceCharging = false;
+  private spaceChargeDir = 1;
   private pointerDownPos = { x: 0, y: 0 };
+  private pullOriginY = 0;
+  private startedOnCueStick = false;
   private lastPointerX = 0;
-  private lastPointerY = 0;
-  private cueScreenDir = { x: 1, y: 0 };
   private lastAimBroadcast = 0;
   private lastHoverCheck = 0;
   private keysDown = new Set<string>();
@@ -200,10 +235,9 @@ export class BilliardsScene {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2),
-    );
+    this.renderer.toneMappingExposure = 0.88;
+    const pixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2);
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.maxAnisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
@@ -219,11 +253,12 @@ export class BilliardsScene {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(initialTable.ambientColor);
-    this.scene.fog = new THREE.FogExp2(initialTable.ambientColor, 0.036);
+    this.scene.fog = new THREE.FogExp2(initialTable.ambientColor, 0.032);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.035).texture;
     this.scene.environment = envTex;
+    this.scene.environmentIntensity = 0.42;
     this.disposableTextures.push(envTex);
     pmrem.dispose();
 
@@ -255,9 +290,23 @@ export class BilliardsScene {
     this.buildRoomFloorAndChandelier();
     this.buildCueStick();
     this.buildAimGuides();
+    this.buildAtmosphereParticles();
     this.initBalls();
 
     if (!this.isSoftwareGl) {
+      const composer = new EffectComposer(this.renderer);
+      composer.setPixelRatio(pixelRatio);
+      composer.setSize(width, height);
+      composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloom = new UnrealBloomPass(
+        new THREE.Vector2(width, height),
+        0.14,
+        0.25,
+        1.38,
+      );
+      composer.addPass(bloom);
+      composer.addPass(new OutputPass());
+      this.composer = composer;
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -266,10 +315,10 @@ export class BilliardsScene {
   }
 
   private setupLighting() {
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.78);
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x0e131b, 0.34);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff4e0, 1.65);
+    const keyLight = new THREE.DirectionalLight(0xfff4e0, 1.1);
     keyLight.position.set(0.32, 3.3, 0.42);
     keyLight.castShadow = !this.isSoftwareGl;
     keyLight.shadow.mapSize.set(2048, 2048);
@@ -279,22 +328,38 @@ export class BilliardsScene {
     keyLight.shadow.camera.right = 1.65;
     keyLight.shadow.camera.top = 1.05;
     keyLight.shadow.camera.bottom = -1.05;
-    keyLight.shadow.radius = 3.5;
+    keyLight.shadow.radius = 3.2;
     keyLight.shadow.bias = -0.0003;
-    keyLight.shadow.normalBias = 0.015;
+    keyLight.shadow.normalBias = 0.014;
     this.scene.add(keyLight);
 
-    const overheadFill = new THREE.PointLight(0xfff3db, 0.9, 4.8, 1.4);
+    // Focused overhead pool table spotlight cone for crisp table center drama
+    const tablePoolSpot = new THREE.SpotLight(0xfff1d6, 1.35, 5.2, Math.PI * 0.36, 0.65, 1.2);
+    tablePoolSpot.position.set(0, 2.35, 0);
+    tablePoolSpot.target.position.set(0, 0, 0);
+    this.scene.add(tablePoolSpot);
+    this.scene.add(tablePoolSpot.target);
+
+    const overheadFill = new THREE.PointLight(0xfff3db, 0.35, 4.8, 1.4);
     overheadFill.position.set(0, 1.45, 0);
     this.scene.add(overheadFill);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.6);
+    // Warm bar-lounge amber rim + cool midnight slate rim for rich warm/cool metallic & ball contrast
+    const warmBarLight = new THREE.PointLight(0xffa84c, 0.68, 9.5, 1.5);
+    warmBarLight.position.set(4.1, 1.25, -2.9);
+    this.scene.add(warmBarLight);
+
+    const coolLoungeLight = new THREE.PointLight(0x60a5fa, 0.42, 9.0, 1.5);
+    coolLoungeLight.position.set(-4.1, 1.15, 2.8);
+    this.scene.add(coolLoungeLight);
+
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.3);
     rimLight.position.set(-2.5, 1.8, -2.0);
     this.scene.add(rimLight);
 
     if (!this.isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      const softbox = new THREE.RectAreaLight(0xfff7e6, 2.8, 1.9, 0.55);
+      const softbox = new THREE.RectAreaLight(0xfff5e0, 1.25, 1.95, 0.58);
       softbox.position.set(0, 1.55, 0);
       softbox.lookAt(0, 0, 0);
       this.scene.add(softbox);
@@ -367,7 +432,7 @@ export class BilliardsScene {
   private buildAimGuides() {
     this.scene.add(this.aimGroup);
 
-    const beamGeo = this.trackGeo(new THREE.PlaneGeometry(1, 0.0052));
+    const beamGeo = this.trackGeo(new THREE.PlaneGeometry(1, 0.0064));
     beamGeo.rotateX(-Math.PI / 2);
 
     const aimMat = this.trackMat(
@@ -387,7 +452,7 @@ export class BilliardsScene {
       new THREE.MeshBasicMaterial({
         color: 0x10b981,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.94,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -1,
@@ -400,7 +465,7 @@ export class BilliardsScene {
       new THREE.MeshBasicMaterial({
         color: 0x38bdf8,
         transparent: true,
-        opacity: 0.68,
+        opacity: 0.78,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -1,
@@ -409,13 +474,13 @@ export class BilliardsScene {
     this.deflectBeam = new THREE.Mesh(beamGeo, deflectMat);
     this.aimGroup.add(this.deflectBeam);
 
-    const ringGeo = this.trackGeo(new THREE.RingGeometry(BALL_RADIUS * 0.86, BALL_RADIUS * 1.06, 36));
+    const ringGeo = this.trackGeo(new THREE.RingGeometry(BALL_RADIUS * 0.86, BALL_RADIUS * 1.08, 36));
     ringGeo.rotateX(-Math.PI / 2);
     const ringMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.94,
         side: THREE.DoubleSide,
         depthWrite: false,
       }),
@@ -423,17 +488,48 @@ export class BilliardsScene {
     this.ghostCircle = new THREE.Mesh(ringGeo, ringMat);
     this.aimGroup.add(this.ghostCircle);
 
+    const dotGeo = this.trackGeo(new THREE.CircleGeometry(0.0052, 16));
+    dotGeo.rotateX(-Math.PI / 2);
+    const dotMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.95,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    this.ghostCenterDot = new THREE.Mesh(dotGeo, dotMat);
+    this.aimGroup.add(this.ghostCenterDot);
+
     const ghostSphereGeo = this.trackGeo(new THREE.SphereGeometry(BALL_RADIUS, 24, 24));
     const ghostSphereMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
         transparent: true,
-        opacity: 0.22,
+        opacity: 0.30,
         depthWrite: false,
       }),
     );
     this.ghostSphere = new THREE.Mesh(ghostSphereGeo, ghostSphereMat);
     this.aimGroup.add(this.ghostSphere);
+
+    const pocketRingGeo = this.trackGeo(new THREE.RingGeometry(0.056, 0.072, 32));
+    pocketRingGeo.rotateX(-Math.PI / 2);
+    const pocketRingMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      }),
+    );
+    this.pocketTargetRing = new THREE.Mesh(pocketRingGeo, pocketRingMat);
+    this.pocketTargetRing.visible = false;
+    this.aimGroup.add(this.pocketTargetRing);
 
     // Diegetic power ring around cue ball when pulling the cue stick back
     const pRingGeo = this.trackGeo(new THREE.RingGeometry(BALL_RADIUS * 1.35, BALL_RADIUS * 1.65, 32));
@@ -468,16 +564,17 @@ export class BilliardsScene {
   }
 
   private initBalls() {
-    const ballGeo = this.trackGeo(new THREE.SphereGeometry(BALL_RADIUS, 48, 48));
+    const ballGeo = this.trackGeo(new THREE.SphereGeometry(BALL_RADIUS, 64, 48));
+    const ballRoughTex = this.trackTex(createBallRoughnessTexture(this.maxAnisotropy));
     const shadowTex = this.trackTex(createBallShadowTexture());
-    const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(BALL_RADIUS * 2.35, BALL_RADIUS * 2.35));
+    const shadowGeo = this.trackGeo(new THREE.PlaneGeometry(BALL_RADIUS * 2.55, BALL_RADIUS * 2.55));
     shadowGeo.rotateX(-Math.PI / 2);
     const shadowMat = this.trackMat(
       new THREE.MeshBasicMaterial({
         map: shadowTex,
         transparent: true,
         depthWrite: false,
-        opacity: 0.46,
+        opacity: 0.58,
         polygonOffset: true,
         polygonOffsetFactor: -1,
       }),
@@ -494,12 +591,15 @@ export class BilliardsScene {
       const mat = this.trackMat(
         new THREE.MeshPhysicalMaterial({
           map: tex,
-          roughness: 0.11,
-          metalness: 0.02,
+          roughnessMap: ballRoughTex,
+          roughness: 0.1,
+          metalness: 0.0,
           clearcoat: 1.0,
-          clearcoatRoughness: 0.04,
-          ior: 1.54,
-          envMapIntensity: 1.35,
+          clearcoatRoughness: 0.025,
+          ior: 1.58,
+          specularIntensity: 1.0,
+          specularColor: new THREE.Color(0xffffff),
+          envMapIntensity: 1.15,
         }),
       );
       const mesh = new THREE.Mesh(ballGeo, mat);
@@ -534,8 +634,185 @@ export class BilliardsScene {
       }
     }
 
+    this.applyInitialBallOrientations();
     this.syncBallMeshes(0);
     this.updateAimVisuals();
+  }
+
+  private applyInitialBallOrientations() {
+    this.ballMeshes.forEach((mesh, id) => {
+      if (id === 0) {
+        mesh.rotation.set(0.32, 0.45, -0.18);
+      } else {
+        // Rotate medallion (+Z/-Z) slightly upward & toward the player (-X) with subtle hand-racked variation
+        const yaw = -Math.PI * 0.5 + ((id * 37) % 11 - 5) * 0.075;
+        const pitch = 0.42 + ((id * 19) % 7 - 3) * 0.055;
+        const roll = ((id * 53) % 9 - 4) * 0.05;
+        mesh.rotation.set(pitch, yaw, roll, 'YXZ');
+      }
+    });
+  }
+
+  private buildAtmosphereParticles() {
+    const glowTex = this.trackTex(createParticleGlowTexture());
+
+    // 1. Floating warm dust motes drifting softly in the overhead table light cone
+    const dustPos = new Float32Array(DUST_COUNT * 3);
+    const dustSpeeds = new Float32Array(DUST_COUNT);
+    for (let i = 0; i < DUST_COUNT; i++) {
+      dustPos[i * 3] = (Math.random() * 2 - 1) * (TABLE_HALF_L + 0.1);
+      dustPos[i * 3 + 1] = 0.25 + Math.random() * 1.25;
+      dustPos[i * 3 + 2] = (Math.random() * 2 - 1) * (TABLE_HALF_W + 0.1);
+      dustSpeeds[i] = 0.018 + Math.random() * 0.032;
+    }
+    const dustGeo = this.trackGeo(new THREE.BufferGeometry());
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    const dustMat = this.trackMat(
+      new THREE.PointsMaterial({
+        size: 0.014,
+        map: glowTex,
+        color: 0xfef3c7,
+        transparent: true,
+        opacity: 0.18,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.dustPoints = new THREE.Points(dustGeo, dustMat);
+    this.dustSpeeds = dustSpeeds;
+    this.scene.add(this.dustPoints);
+
+    // 2. Pooled dynamic burst particles (chalk puffs, phenolic sparks, pocket shimmers)
+    const burstPos = new Float32Array(MAX_BURST_PARTICLES * 3);
+    const burstCol = new Float32Array(MAX_BURST_PARTICLES * 3);
+    for (let i = 0; i < MAX_BURST_PARTICLES; i++) {
+      burstPos[i * 3 + 1] = -10;
+      this.burstParticles.push({
+        x: 0,
+        y: -10,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        r: 0,
+        g: 0,
+        b: 0,
+        age: 1,
+        maxAge: 1,
+        active: false,
+      });
+    }
+    const burstGeo = this.trackGeo(new THREE.BufferGeometry());
+    burstGeo.setAttribute('position', new THREE.BufferAttribute(burstPos, 3));
+    burstGeo.setAttribute('color', new THREE.BufferAttribute(burstCol, 3));
+    const burstMat = this.trackMat(
+      new THREE.PointsMaterial({
+        size: 0.028,
+        map: glowTex,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.92,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.burstPoints = new THREE.Points(burstGeo, burstMat);
+    this.burstPoints.frustumCulled = false;
+    this.scene.add(this.burstPoints);
+  }
+
+  private spawnBurstParticles(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    r: number,
+    g: number,
+    b: number,
+    speed = 0.45,
+    maxAge = 0.42,
+    upBias = 0.35,
+  ) {
+    for (let i = 0; i < count; i++) {
+      const p = this.burstParticles[this.burstCursor];
+      this.burstCursor = (this.burstCursor + 1) % MAX_BURST_PARTICLES;
+      const a = Math.random() * Math.PI * 2;
+      const spd = speed * (0.4 + Math.random() * 0.8);
+      p.x = x + (Math.random() - 0.5) * 0.015;
+      p.y = y + Math.random() * 0.012;
+      p.z = z + (Math.random() - 0.5) * 0.015;
+      p.vx = Math.cos(a) * spd;
+      p.vy = upBias * (0.4 + Math.random() * 0.8);
+      p.vz = Math.sin(a) * spd;
+      p.r = r;
+      p.g = g;
+      p.b = b;
+      p.age = 0;
+      p.maxAge = maxAge * (0.75 + Math.random() * 0.5);
+      p.active = true;
+    }
+  }
+
+  private updateParticles(dt: number) {
+    if (this.dustPoints && this.dustSpeeds) {
+      const posAttr = this.dustPoints.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const t = performance.now() * 0.0007;
+      for (let i = 0; i < DUST_COUNT; i++) {
+        const i3 = i * 3;
+        arr[i3] += Math.sin(t + i) * 0.012 * dt;
+        arr[i3 + 1] += this.dustSpeeds[i] * dt;
+        arr[i3 + 2] += Math.cos(t * 0.8 + i * 1.3) * 0.01 * dt;
+        if (arr[i3 + 1] > 1.5) {
+          arr[i3 + 1] = 0.25;
+        }
+      }
+      posAttr.needsUpdate = true;
+    }
+
+    if (this.burstPoints) {
+      const posAttr = this.burstPoints.geometry.attributes.position as THREE.BufferAttribute;
+      const colAttr = this.burstPoints.geometry.attributes.color as THREE.BufferAttribute;
+      const pArr = posAttr.array as Float32Array;
+      const cArr = colAttr.array as Float32Array;
+      let anyUpdated = false;
+
+      for (let i = 0; i < MAX_BURST_PARTICLES; i++) {
+        const p = this.burstParticles[i];
+        if (!p.active) continue;
+        anyUpdated = true;
+        p.age += dt;
+        const i3 = i * 3;
+        if (p.age >= p.maxAge) {
+          p.active = false;
+          pArr[i3 + 1] = -10;
+          cArr[i3] = 0;
+          cArr[i3 + 1] = 0;
+          cArr[i3 + 2] = 0;
+        } else {
+          const drag = Math.exp(-3.2 * dt);
+          p.vx *= drag;
+          p.vz *= drag;
+          p.vy = p.vy * drag - 0.55 * dt;
+          p.x += p.vx * dt;
+          p.y = Math.max(0.004, p.y + p.vy * dt);
+          p.z += p.vz * dt;
+          const fade = 1 - p.age / p.maxAge;
+          const fadeSq = fade * fade;
+          pArr[i3] = p.x;
+          pArr[i3 + 1] = p.y;
+          pArr[i3 + 2] = p.z;
+          cArr[i3] = p.r * fadeSq;
+          cArr[i3 + 1] = p.g * fadeSq;
+          cArr[i3 + 2] = p.b * fadeSq;
+        }
+      }
+
+      if (anyUpdated) {
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
+      }
+    }
   }
 
   private spawnImpactRipple(x: number, z: number, colorHex = 0xfef08a) {
@@ -561,9 +838,9 @@ export class BilliardsScene {
     this.balls = createRackBalls();
     this.aimAngle = 0;
     this.ballMeshes.forEach((mesh) => {
-      mesh.quaternion.identity();
       mesh.visible = true;
     });
+    this.applyInitialBallOrientations();
     this.ballShadowMeshes.forEach((s) => {
       s.visible = true;
     });
@@ -572,20 +849,36 @@ export class BilliardsScene {
   }
 
   public applySnapshots(snapshots: BallSnapshot[]) {
+    const pocketCounts = new Map<number, number>();
     for (const snap of snapshots) {
       const b = this.balls.find((item) => item.id === snap.id);
       if (!b) continue;
-      b.x = snap.x;
-      b.z = snap.z;
       b.potted = snap.potted;
-      b.y = snap.potted ? -0.15 : BALL_RADIUS;
       b.vx = 0;
       b.vy = 0;
       b.vz = 0;
       b.wx = 0;
       b.wy = 0;
       b.wz = 0;
-      b.pocketProgress = snap.potted ? 1 : 0;
+      if (snap.potted) {
+        const pId = findNearestPocketId(snap.x, snap.z);
+        const slot = pocketCounts.get(pId) ?? 0;
+        pocketCounts.set(pId, slot + 1);
+        const rest = getPocketBallRestPosition(pId, slot);
+        b.targetPocketId = pId;
+        b.pocketSlot = slot;
+        b.x = rest.x;
+        b.y = rest.y;
+        b.z = rest.z;
+        b.pocketProgress = 1;
+      } else {
+        b.targetPocketId = null;
+        b.pocketSlot = 0;
+        b.x = snap.x;
+        b.y = BALL_RADIUS;
+        b.z = snap.z;
+        b.pocketProgress = 0;
+      }
     }
     this.syncBallMeshes(0);
     this.updateAimVisuals();
@@ -648,23 +941,26 @@ export class BilliardsScene {
         createFeltTexture(table.feltColor, table.feltHighlight, this.maxAnisotropy),
       );
       this.feltMaterial.map = nextFelt;
+      this.feltMaterial.sheenColor.set(table.feltHighlight);
       this.feltMaterial.needsUpdate = true;
     }
     if (this.cushionFeltMaterial) {
       this.cushionFeltMaterial.color.set(table.feltColor);
+      this.cushionFeltMaterial.sheenColor.set(table.feltHighlight);
     }
     if (this.railMaterial) {
       const nextWood = this.trackTex(
         createWoodTexture(table.railColor, this.maxAnisotropy),
       );
       this.railMaterial.map = nextWood;
+      this.railMaterial.bumpMap = nextWood;
       this.railMaterial.needsUpdate = true;
     }
     if (this.pocketMetalMaterial) {
       this.pocketMetalMaterial.color.set(table.pocketMetalColor);
     }
     this.scene.background = new THREE.Color(table.ambientColor);
-    this.scene.fog = new THREE.FogExp2(table.ambientColor, 0.036);
+    this.scene.fog = new THREE.FogExp2(table.ambientColor, 0.032);
   }
 
   public setCameraPreset(preset: CameraPreset) {
@@ -677,11 +973,48 @@ export class BilliardsScene {
     this.precisionAim = enabled;
   }
 
-  public setTurnState(canControl: boolean, ballInHand: boolean, behindHeadstringOnly = false) {
+  public nudgeAim(deltaRad: number) {
+    if (!this.canControl || this.isSimulating || this.isStriking) return;
+    this.aimAngle += deltaRad;
+    this.updateAimVisuals();
+    this.callbacks.onAimChanged?.(this.aimAngle);
+  }
+
+  public setManualPullPower(power: number, active: boolean) {
+    if (!this.canControl || this.isSimulating || this.isStriking) return;
+    this.isPullingCue = active;
+    this.pullPower = Math.max(0, Math.min(1, power));
+    this.updateAimVisuals();
+    this.callbacks.onPullPowerChange?.(this.pullPower, active);
+  }
+
+  public releaseManualPull() {
+    if (!this.isPullingCue) return;
+    const powerToShoot = this.pullPower;
+    this.isPullingCue = false;
+    this.isSpaceCharging = false;
+    if (powerToShoot >= 0.1 && this.canControl && !this.isSimulating && !this.isStriking) {
+      this.shoot(this.aimAngle, powerToShoot, this.spinX, this.spinY, this.currentCue);
+      this.ballInHand = false;
+    } else {
+      this.pullPower = 0;
+      this.updateAimVisuals();
+      this.callbacks.onPullPowerChange?.(0, false);
+    }
+  }
+
+  public cancelPull() {
+    this.isPullingCue = false;
+    this.isSpaceCharging = false;
+    this.pullPower = 0;
+    this.updateAimVisuals();
+    this.callbacks.onPullPowerChange?.(0, false);
+  }
+
+  public setTurnState(canControl: boolean, ballInHand: boolean, _behindHeadstringOnly = false) {
     this.canControl = canControl;
     this.ballInHand = ballInHand;
-    this.behindHeadstringOnly = behindHeadstringOnly;
-    this.placementRing.visible = canControl && ballInHand;
+    this.placementRing.visible = false;
     this.updateAimVisuals();
   }
 
@@ -699,10 +1032,13 @@ export class BilliardsScene {
     if (!cue) return;
     cue.potted = false;
     cue.pocketProgress = 0;
+    cue.targetPocketId = null;
+    cue.pocketSlot = 0;
     cue.x = x;
     cue.z = z;
     cue.y = BALL_RADIUS;
     cue.vx = 0;
+    cue.vy = 0;
     cue.vz = 0;
     this.syncBallMeshes(0);
     this.updateAimVisuals();
@@ -736,7 +1072,22 @@ export class BilliardsScene {
       pottedBallIds: [],
     };
     applyShotImpulse(cueBall, angle, power, spinX, spinY, cue);
-    audioEngine.playCueStrike(power);
+    audioEngine.playCueStrike(power, Math.hypot(spinX, spinY));
+
+    // Subtle chalk dust puff at cue impact point
+    const chalkCount = Math.round(6 + power * 8);
+    this.spawnBurstParticles(
+      cueBall.x - Math.cos(angle) * BALL_RADIUS * 0.85,
+      BALL_RADIUS + 0.004,
+      cueBall.z - Math.sin(angle) * BALL_RADIUS * 0.85,
+      chalkCount,
+      0.58,
+      0.82,
+      1.0,
+      0.24 + power * 0.25,
+      0.48,
+      0.28,
+    );
 
     this.isSimulating = true;
     this.followThroughTimer = 0.14;
@@ -763,13 +1114,6 @@ export class BilliardsScene {
       const shadow = this.ballShadowMeshes.get(b.id);
       const tRing = this.ballTargetRings.get(b.id);
       if (!mesh || !shadow) continue;
-
-      if (b.potted && b.pocketProgress >= 1) {
-        mesh.visible = false;
-        shadow.visible = false;
-        if (tRing) tRing.visible = false;
-        continue;
-      }
 
       mesh.visible = true;
       mesh.position.set(b.x, b.y, b.z);
@@ -895,7 +1239,7 @@ export class BilliardsScene {
       const scale = 1 + this.pullPower * 0.9;
       this.powerRing.scale.set(scale, 1, scale);
       const pMat = this.powerRing.material as THREE.MeshBasicMaterial;
-      if (this.pullPower < 0.06) {
+      if (this.pullPower < 0.1) {
         pMat.color.setHex(0x64748b);
       } else {
         pMat.color.setHSL(0.14 - this.pullPower * 0.13, 0.88, 0.55);
@@ -904,10 +1248,7 @@ export class BilliardsScene {
       this.powerRing.visible = false;
     }
 
-    if (this.ballInHand && this.canControl && !this.isSimulating) {
-      this.placementRing.visible = true;
-      this.placementRing.position.set(cue.x, 0.003, cue.z);
-    }
+    this.placementRing.visible = false;
 
     if (!this.aimGroup.visible) return;
 
@@ -921,18 +1262,40 @@ export class BilliardsScene {
 
     this.positionBeam(this.aimBeam, cue.x, cue.z, pred.cueEndX, pred.cueEndZ, 0.004);
     this.ghostCircle.position.set(pred.cueEndX, 0.0035, pred.cueEndZ);
+    this.ghostCenterDot.position.set(pred.cueEndX, 0.0044, pred.cueEndZ);
     this.ghostSphere.position.set(pred.cueEndX, BALL_RADIUS, pred.cueEndZ);
 
+    const aimBeamMat = this.aimBeam.material as THREE.MeshBasicMaterial;
     const ghostRingMat = this.ghostCircle.material as THREE.MeshBasicMaterial;
+    const ghostDotMat = this.ghostCenterDot.material as THREE.MeshBasicMaterial;
     const ghostSphereMat = this.ghostSphere.material as THREE.MeshBasicMaterial;
     const targetBeamMat = this.targetBeam.material as THREE.MeshBasicMaterial;
+    const deflectBeamMat = this.deflectBeam.material as THREE.MeshBasicMaterial;
 
     if (pred.hitBallId !== null) {
       const legal = this.isTargetBallLegal(pred.hitBallId);
+      this.lastAimHitsLegalBall = legal;
+      const willPot = legal && pred.willPotPocketId !== null;
       const accentHex = legal ? 0x10b981 : 0xef4444;
+
+      aimBeamMat.color.setHex(0xffffff);
       ghostRingMat.color.setHex(accentHex);
+      ghostDotMat.color.setHex(accentHex);
       ghostSphereMat.color.setHex(accentHex);
-      targetBeamMat.color.setHex(legal ? 0xfacc15 : 0xef4444);
+      targetBeamMat.color.setHex(!legal ? 0xef4444 : willPot ? 0x10b981 : 0xfacc15);
+      deflectBeamMat.color.setHex(pred.cueScratchRisk ? 0xf97316 : 0x38bdf8);
+
+      if (willPot && pred.willPotPocketId !== null) {
+        const pk = POCKETS[pred.willPotPocketId];
+        if (pk) {
+          this.pocketTargetRing.visible = true;
+          this.pocketTargetRing.position.set(pk.x, 0.0026, pk.z);
+          const s = pk.isCorner ? 1.04 : 0.9;
+          this.pocketTargetRing.scale.set(s, 1, s);
+        }
+      } else {
+        this.pocketTargetRing.visible = false;
+      }
 
       const hitBall = this.balls.find((b) => b.id === pred.hitBallId);
       if (hitBall) {
@@ -956,8 +1319,12 @@ export class BilliardsScene {
         0.0038,
       );
     } else {
-      ghostRingMat.color.setHex(0xffffff);
-      ghostSphereMat.color.setHex(0xffffff);
+      this.lastAimHitsLegalBall = false;
+      this.pocketTargetRing.visible = false;
+      aimBeamMat.color.setHex(pred.cueScratchRisk ? 0xf97316 : 0xffffff);
+      ghostRingMat.color.setHex(pred.cueScratchRisk ? 0xf97316 : 0xffffff);
+      ghostDotMat.color.setHex(pred.cueScratchRisk ? 0xf97316 : 0xffffff);
+      ghostSphereMat.color.setHex(pred.cueScratchRisk ? 0xf97316 : 0xffffff);
       this.targetBeam.visible = false;
       this.deflectBeam.visible = false;
     }
@@ -966,11 +1333,13 @@ export class BilliardsScene {
   private updateCamera(dt: number) {
     if (this.chandelierGroup) {
       this.chandelierGroup.visible =
-        this.cameraPreset !== 'overhead' && this.camera.position.y < 1.85;
+        this.cameraPreset !== 'overhead' &&
+        !this.isSimulating &&
+        this.camera.position.y < 1.5;
     }
     if (this.ceilingGroup) {
       this.ceilingGroup.visible =
-        this.cameraPreset !== 'overhead' && this.camera.position.y < 2.85;
+        this.cameraPreset !== 'overhead' && this.camera.position.y < 2.75;
     }
 
     if (this.cameraPreset === 'free' || this.userOrbiting) {
@@ -983,48 +1352,24 @@ export class BilliardsScene {
     const hTan = vTan * Math.max(0.55, this.camera.aspect);
 
     if (this.cameraPreset === 'overhead') {
-      const reqY = Math.max((TABLE_HALF_W + 0.24) / vTan, (TABLE_HALF_L + 0.24) / hTan);
-      _targetCamPos.set(0, Math.max(2.35, reqY * this.aimZoom), 0.001);
+      const reqY = Math.max((TABLE_HALF_W + 0.18) / vTan, (TABLE_HALF_L + 0.18) / hTan);
+      _targetCamPos.set(0, Math.max(2.1, reqY * this.aimZoom), 0.001);
       _targetLookAt.set(0, 0, 0);
     } else if (this.isSimulating) {
-      // Frame ALL visible/active balls on the table so no ball ever leaves the screen
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minZ = Infinity;
-      let maxZ = -Infinity;
-      let visibleCount = 0;
+      // Frame the ENTIRE table closely (all 4 rails and all 6 pockets) without wasted background
+      const minX = -TABLE_HALF_L - 0.12;
+      const maxX = TABLE_HALF_L + 0.12;
+      const minZ = -TABLE_HALF_W - 0.12;
+      const maxZ = TABLE_HALF_W + 0.12;
 
-      for (let i = 0; i < this.balls.length; i++) {
-        const b = this.balls[i];
-        if (b.potted && b.pocketProgress >= 1) continue;
-        if (b.x < minX) minX = b.x;
-        if (b.x > maxX) maxX = b.x;
-        if (b.z < minZ) minZ = b.z;
-        if (b.z > maxZ) maxZ = b.z;
-        visibleCount++;
-      }
-
-      if (visibleCount === 0) {
-        minX = -TABLE_HALF_L * 0.6;
-        maxX = TABLE_HALF_L * 0.6;
-        minZ = -TABLE_HALF_W * 0.6;
-        maxZ = TABLE_HALF_W * 0.6;
-      }
-
-      // Pad bounds so rails/pockets around outer balls stay comfortably visible
-      minX = Math.max(-TABLE_HALF_L - 0.14, minX - 0.2);
-      maxX = Math.min(TABLE_HALF_L + 0.14, maxX + 0.2);
-      minZ = Math.max(-TABLE_HALF_W - 0.14, minZ - 0.2);
-      maxZ = Math.min(TABLE_HALF_W + 0.14, maxZ + 0.2);
-
-      const centerX = ((minX + maxX) * 0.5) * 0.65;
-      const centerZ = ((minZ + maxZ) * 0.5) * 0.65;
+      const centerX = 0;
+      const centerZ = 0;
       _followFocus.set(centerX, 0.02, centerZ);
       _targetLookAt.copy(_followFocus);
 
       const hx = Math.cos(this.shotViewAngle);
       const hz = Math.sin(this.shotViewAngle);
-      const pitch = 0.84; // ~48 deg elevated arena angle
+      const pitch = 0.86; // ~49 deg elevated close arena view
       const cosP = Math.cos(pitch);
       const sinP = Math.sin(pitch);
 
@@ -1038,9 +1383,9 @@ export class BilliardsScene {
       const uy = cosP;
       const uz = hz * sinP;
 
-      // Guarantee every bounding corner fits inside 80% of viewport width & height
-      const margin = 0.8;
-      let reqDist = 2.45;
+      // Fill ~94% of viewport with the full table so nothing is missed and everything is close
+      const margin = 0.94;
+      let reqDist = 2.05;
       const cornersX = [minX, maxX];
       const cornersZ = [minZ, maxZ];
       for (let ix = 0; ix < 2; ix++) {
@@ -1059,7 +1404,7 @@ export class BilliardsScene {
           if (distV > reqDist) reqDist = distV;
         }
       }
-      reqDist = THREE.MathUtils.clamp(reqDist, 2.45, 5.4);
+      reqDist = THREE.MathUtils.clamp(reqDist, 2.05, 5.2);
 
       _targetCamPos.set(
         centerX - hx * (reqDist * cosP),
@@ -1067,7 +1412,7 @@ export class BilliardsScene {
         centerZ - hz * (reqDist * cosP),
       );
     } else if (!cue || cue.potted) {
-      _targetCamPos.set(0, 1.95, 2.15);
+      _targetCamPos.set(0, 1.85, 2.0);
       _targetLookAt.set(0, 0, 0);
     } else {
       const dirX = Math.cos(this.aimAngle);
@@ -1076,25 +1421,33 @@ export class BilliardsScene {
         TABLE_HALF_L - Math.abs(cue.x),
         TABLE_HALF_W - Math.abs(cue.z),
       );
-      const nearRailLift = nearRailDist < 0.24 ? (1 - nearRailDist / 0.24) * 0.24 : 0;
-      const pullBoost = this.isPullingCue ? 0.14 + this.pullPower * 0.22 : 0;
+      const nearRailLift = nearRailDist < 0.28 ? (1 - nearRailDist / 0.28) * 0.34 : 0;
+      const aimingTowardNearRail =
+        (Math.abs(cue.x) > TABLE_HALF_L - 0.34 && Math.sign(cue.x) === Math.sign(dirX) && Math.abs(dirX) > 0.35) ||
+        (Math.abs(cue.z) > TABLE_HALF_W - 0.34 && Math.sign(cue.z) === Math.sign(dirZ) && Math.abs(dirZ) > 0.35);
+      const tightRailLift = aimingTowardNearRail ? 0.14 : 0;
 
-      const dist = (1.62 + pullBoost) * this.aimZoom;
-      const height = (0.86 + nearRailLift + pullBoost * 0.65) * this.aimZoom;
+      const aspectBoost = 1 + Math.max(0, 1.45 / Math.max(0.65, this.camera.aspect) - 1) * 0.5;
+      const dist = 1.56 * this.aimZoom * aspectBoost;
+      const height = (1.18 + nearRailLift + tightRailLift) * this.aimZoom * aspectBoost;
 
       _targetCamPos.set(
         cue.x - dirX * dist,
         height,
         cue.z - dirZ * dist,
       );
+
+      // Keep lookAt anchored cleanly inside the table while focusing closer on the shot line
+      const rawLookX = (cue.x + dirX * 0.56) * 0.72;
+      const rawLookZ = (cue.z + dirZ * 0.56) * 0.72;
       _targetLookAt.set(
-        cue.x + dirX * 0.56,
+        THREE.MathUtils.clamp(rawLookX, -TABLE_HALF_L * 0.78, TABLE_HALF_L * 0.78),
         0.02,
-        cue.z + dirZ * 0.56,
+        THREE.MathUtils.clamp(rawLookZ, -TABLE_HALF_W * 0.78, TABLE_HALF_W * 0.78),
       );
     }
 
-    const lambda = this.isSoftwareGl ? 100 : this.isSimulating ? 5.2 : 8.5;
+    const lambda = this.isSoftwareGl ? 100 : this.isSimulating ? 6.2 : 9.2;
     this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _targetCamPos.x, lambda, dt);
     this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _targetCamPos.y, lambda, dt);
     this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _targetCamPos.z, lambda, dt);
@@ -1105,16 +1458,8 @@ export class BilliardsScene {
     this.camera.lookAt(this.controls.target);
   }
 
-  private getFeltIntersection(clientX: number, clientY: number): THREE.Vector3 | null {
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    _rayMouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    _rayMouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-    this.raycaster.setFromCamera(_rayMouse, this.camera);
-    const res = this.raycaster.ray.intersectPlane(_feltPlane, _hitPoint);
-    return res ? _hitPoint : null;
-  }
 
-  private getAimTargetPoint(clientX: number, clientY: number): { x: number; z: number } | null {
+  private getClickedBallCenter(clientX: number, clientY: number): { x: number; z: number } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();
     _rayMouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     _rayMouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
@@ -1126,12 +1471,22 @@ export class BilliardsScene {
       const mesh = this.ballMeshes.get(b.id);
       if (mesh) activeMeshes.push(mesh);
     }
-    if (activeMeshes.length > 0) {
-      const ballHits = this.raycaster.intersectObjects(activeMeshes, false);
-      if (ballHits.length > 0) {
-        return { x: ballHits[0].point.x, z: ballHits[0].point.z };
+    if (activeMeshes.length === 0) return null;
+    const ballHits = this.raycaster.intersectObjects(activeMeshes, false);
+    if (ballHits.length > 0) {
+      const hitMesh = ballHits[0].object;
+      for (const b of this.balls) {
+        if (this.ballMeshes.get(b.id) === hitMesh) {
+          return { x: b.x, z: b.z };
+        }
       }
     }
+    return null;
+  }
+
+  private getAimTargetPoint(clientX: number, clientY: number): { x: number; z: number } | null {
+    const clickedBall = this.getClickedBallCenter(clientX, clientY);
+    if (clickedBall) return clickedBall;
 
     const res = this.raycaster.ray.intersectPlane(_feltPlane, _hitPoint);
     return res ? { x: res.x, z: res.z } : null;
@@ -1147,141 +1502,76 @@ export class BilliardsScene {
     return hits.length > 0;
   }
 
-  private computeCueScreenDir() {
-    const cue = this.balls.find((b) => b.id === 0);
-    if (!cue) return;
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    const dx = Math.cos(this.aimAngle);
-    const dz = Math.sin(this.aimAngle);
-
-    _projA.set(cue.x, BALL_RADIUS, cue.z).project(this.camera);
-    _projB.set(cue.x + dx * 0.5, BALL_RADIUS, cue.z + dz * 0.5).project(this.camera);
-
-    const sx = ((_projB.x - _projA.x) * 0.5) * rect.width;
-    const sy = (-((_projB.y - _projA.y) * 0.5)) * rect.height;
-    const len = Math.hypot(sx, sy) || 1;
-    this.cueScreenDir = { x: sx / len, y: sy / len };
-  }
-
   private onPointerDown = (e: PointerEvent) => {
     audioEngine.unlock();
     if (!this.canControl || this.isSimulating || this.isStriking) return;
-    if (this.cameraPreset === 'free' && e.button !== 0) return;
+    const onCueStick = this.isPointerOnCueStick(e.clientX, e.clientY);
+    if (this.cameraPreset === 'free' && e.button !== 2 && !onCueStick) return;
 
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    this.pullOriginY = e.clientY;
     this.lastPointerX = e.clientX;
-    this.lastPointerY = e.clientY;
+    this.dragLock = 'none';
 
-    const hit = this.getFeltIntersection(e.clientX, e.clientY);
-    const cue = this.balls.find((b) => b.id === 0);
+    this.startedOnCueStick = onCueStick || e.button === 2;
+    this.isDraggingAim = true;
 
-    // 1. Dragging cue ball when Ball-In-Hand is active
-    if (this.ballInHand && hit && cue) {
-      const distToCue = Math.hypot(hit.x - cue.x, hit.z - cue.z);
-      if (distToCue < 0.14 || e.shiftKey) {
-        this.isDraggingCueBall = true;
-        this.renderer.domElement.style.cursor = 'move';
-        return;
-      }
-    }
-
-    // 2. Grabbing the 3D cue stick directly (or right-click pull anywhere)
-    if (this.isPointerOnCueStick(e.clientX, e.clientY) || e.button === 2) {
+    if (this.startedOnCueStick) {
+      this.dragLock = 'pull';
       this.isPullingCue = true;
       this.pullPower = 0;
-      this.computeCueScreenDir();
       this.controls.enabled = false;
       this.renderer.domElement.style.cursor = 'grabbing';
       this.updateAimVisuals();
       this.callbacks.onPullPowerChange?.(0, true);
-      return;
-    }
-
-    // 3. Otherwise drag smoothly to rotate aim around cue ball
-    if (this.cameraPreset !== 'free') {
-      this.isDraggingAim = true;
     }
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (this.isDraggingCueBall && this.ballInHand && this.canControl) {
-      const hit = this.getFeltIntersection(e.clientX, e.clientY);
-      if (hit) {
-        const clampedX = Math.max(
-          -TABLE_HALF_L + BALL_RADIUS + 0.01,
-          Math.min(
-            this.behindHeadstringOnly ? -TABLE_HALF_L * 0.5 : TABLE_HALF_L - BALL_RADIUS - 0.01,
-            hit.x,
-          ),
-        );
-        const clampedZ = Math.max(
-          -TABLE_HALF_W + BALL_RADIUS + 0.01,
-          Math.min(TABLE_HALF_W - BALL_RADIUS - 0.01, hit.z),
-        );
-        if (isValidCueBallPlacement(this.balls, clampedX, clampedZ, this.behindHeadstringOnly)) {
-          this.placeCueBall(clampedX, clampedZ);
-          this.callbacks.onBallPlaced?.(clampedX, clampedZ);
-        }
-      }
-      return;
-    }
-
-    if (this.isPullingCue && this.canControl && !this.isSimulating) {
-      const vx = e.clientX - this.pointerDownPos.x;
-      const vy = e.clientY - this.pointerDownPos.y;
-      const projBack = -(vx * this.cueScreenDir.x + vy * this.cueScreenDir.y);
-      const effectivePull = Math.max(projBack, vy * 0.85);
-      const linear = Math.max(0, Math.min(1, effectivePull / 175));
-      this.pullPower = linear > 0 ? Math.pow(linear, 1.18) : 0;
-      this.updateAimVisuals();
-      this.callbacks.onPullPowerChange?.(this.pullPower, true);
-      return;
-    }
-
     if (this.isDraggingAim && this.canControl && !this.isSimulating) {
       const dx = e.clientX - this.lastPointerX;
-      const prevX = this.lastPointerX;
-      const prevY = this.lastPointerY;
       this.lastPointerX = e.clientX;
-      this.lastPointerY = e.clientY;
 
-      const fineMode = e.shiftKey || this.precisionAim;
+      if (this.dragLock === 'none') {
+        const totalDx = e.clientX - this.pointerDownPos.x;
+        const totalDy = e.clientY - this.pointerDownPos.y;
+        const totalDist = Math.hypot(totalDx, totalDy);
+        if (totalDist < 8) {
+          return;
+        }
+        if (totalDy > 8 && totalDy > Math.abs(totalDx) * 1.15) {
+          this.dragLock = 'pull';
+          this.isPullingCue = true;
+          this.pullOriginY = this.pointerDownPos.y;
+          this.controls.enabled = false;
+          this.renderer.domElement.style.cursor = 'grabbing';
+        } else {
+          this.dragLock = 'aim';
+        }
+      }
 
-      if (this.cameraPreset === 'overhead') {
-        const cue = this.balls.find((b) => b.id === 0);
-        if (cue) {
-          const rect = this.renderer.domElement.getBoundingClientRect();
-          _projA.set(cue.x, BALL_RADIUS, cue.z).project(this.camera);
-          const cx = rect.left + ((_projA.x + 1) * 0.5) * rect.width;
-          const cy = rect.top + ((-_projA.y + 1) * 0.5) * rect.height;
-          const prevDist = Math.hypot(prevX - cx, prevY - cy);
-          const currDist = Math.hypot(e.clientX - cx, e.clientY - cy);
-          if (prevDist > 16 && currDist > 16) {
-            let dTheta =
-              Math.atan2(e.clientY - cy, e.clientX - cx) -
-              Math.atan2(prevY - cy, prevX - cx);
-            if (dTheta > Math.PI) dTheta -= Math.PI * 2;
-            if (dTheta < -Math.PI) dTheta += Math.PI * 2;
-            this.aimAngle += dTheta * (fineMode ? 0.25 : 1.0);
-          } else {
-            this.aimAngle += dx * (fineMode ? 0.0015 : 0.0095);
+      if (this.dragLock === 'aim') {
+        if (dx !== 0) {
+          const fineMode = e.shiftKey || this.precisionAim;
+          const assistMult = this.lastAimHitsLegalBall ? 0.38 : 1.0;
+          const sensitivity = fineMode ? 0.00055 : 0.0028 * assistMult;
+          this.aimAngle += dx * sensitivity;
+
+          const now = performance.now();
+          if (now - this.lastAimBroadcast > 45) {
+            this.lastAimBroadcast = now;
+            this.callbacks.onAimChanged?.(this.aimAngle);
           }
         }
-      } else {
-        const absDx = Math.abs(dx);
-        const sensitivity = fineMode
-          ? 0.0015
-          : 0.0098 * THREE.MathUtils.clamp(0.75 + (absDx / 9) * 0.95, 0.75, 1.75);
-        this.aimAngle += dx * sensitivity;
+      } else if (this.dragLock === 'pull') {
+        const deadzone = this.startedOnCueStick ? 0 : 8;
+        const effectivePull = Math.max(0, e.clientY - this.pullOriginY - deadzone);
+        const linear = Math.max(0, Math.min(1, effectivePull / 180));
+        this.pullPower = linear > 0 ? Math.pow(linear, 1.12) : 0;
+        this.callbacks.onPullPowerChange?.(this.pullPower, true);
       }
 
       this.updateAimVisuals();
-
-      const now = performance.now();
-      if (now - this.lastAimBroadcast > 45) {
-        this.lastAimBroadcast = now;
-        this.callbacks.onAimChanged?.(this.aimAngle);
-      }
       return;
     }
 
@@ -1300,8 +1590,7 @@ export class BilliardsScene {
     }
   };
 
-  private aimAtScreenPoint(clientX: number, clientY: number) {
-    const target = this.getAimTargetPoint(clientX, clientY);
+  private aimAtWorldPoint(target: { x: number; z: number } | null) {
     const cue = this.balls.find((b) => b.id === 0);
     if (target && cue) {
       const dx = target.x - cue.x;
@@ -1314,54 +1603,68 @@ export class BilliardsScene {
     }
   }
 
+  private aimAtScreenPoint(clientX: number, clientY: number) {
+    this.aimAtWorldPoint(this.getAimTargetPoint(clientX, clientY));
+  }
+
   private onPointerUp = (e: PointerEvent) => {
-    if (this.isPullingCue) {
+    const moveDist = Math.hypot(
+      e.clientX - this.pointerDownPos.x,
+      e.clientY - this.pointerDownPos.y,
+    );
+
+    if (this.isPullingCue || this.dragLock === 'pull') {
       const powerToShoot = this.pullPower;
       this.isPullingCue = false;
+      this.isDraggingAim = false;
+      this.dragLock = 'none';
+      this.startedOnCueStick = false;
       if (this.cameraPreset === 'free') {
         this.controls.enabled = true;
       }
       this.renderer.domElement.style.cursor = this.isHoveringCue ? 'grab' : 'default';
 
-      if (powerToShoot >= 0.06 && this.canControl && !this.isSimulating) {
+      if (powerToShoot >= 0.1 && this.canControl && !this.isSimulating && !this.isStriking) {
         this.shoot(this.aimAngle, powerToShoot, this.spinX, this.spinY, this.currentCue);
         this.ballInHand = false;
       } else {
         this.pullPower = 0;
         this.updateAimVisuals();
         this.callbacks.onPullPowerChange?.(0, false);
+        this.callbacks.onAimChanged?.(this.aimAngle);
       }
       return;
     }
 
-    const moveDist = Math.hypot(
-      e.clientX - this.pointerDownPos.x,
-      e.clientY - this.pointerDownPos.y,
-    );
-
     if (
       e.button === 0 &&
       moveDist < 5 &&
-      !this.isDraggingCueBall &&
       this.canControl &&
       !this.isSimulating &&
       !this.isStriking &&
       !this.isPointerOnCueStick(e.clientX, e.clientY)
     ) {
-      this.aimAtScreenPoint(e.clientX, e.clientY);
-    } else if (this.isDraggingAim) {
+      // Single click snaps aim ONLY when clicking directly on an object ball
+      const clickedBall = this.getClickedBallCenter(e.clientX, e.clientY);
+      if (clickedBall) {
+        this.aimAtWorldPoint(clickedBall);
+      }
+    } else if (this.isDraggingAim && this.dragLock === 'aim') {
       this.callbacks.onAimChanged?.(this.aimAngle);
     }
 
     this.isDraggingAim = false;
-    this.isDraggingCueBall = false;
+    this.dragLock = 'none';
+    this.startedOnCueStick = false;
     this.renderer.domElement.style.cursor = this.isHoveringCue ? 'grab' : 'default';
   };
 
   private onPointerCancel = () => {
     this.isPullingCue = false;
+    this.isSpaceCharging = false;
     this.isDraggingAim = false;
-    this.isDraggingCueBall = false;
+    this.dragLock = 'none';
+    this.startedOnCueStick = false;
     if (this.cameraPreset === 'free') {
       this.controls.enabled = true;
     }
@@ -1381,22 +1684,40 @@ export class BilliardsScene {
     if (this.cameraPreset === 'free') return;
     e.preventDefault();
     if ((e.shiftKey || this.precisionAim) && this.canControl && !this.isSimulating) {
-      this.aimAngle += Math.sign(e.deltaY) * 0.0028;
+      this.aimAngle += Math.sign(e.deltaY) * 0.0012;
       this.updateAimVisuals();
       this.callbacks.onAimChanged?.(this.aimAngle);
     } else {
-      this.aimZoom = THREE.MathUtils.clamp(this.aimZoom + e.deltaY * 0.0007, 0.78, 1.55);
+      this.aimZoom = THREE.MathUtils.clamp(this.aimZoom + e.deltaY * 0.0007, 0.72, 1.8);
     }
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (e.key === 'Escape') {
+      this.cancelPull();
+      return;
+    }
+    if (e.code === 'Space' && !e.repeat && this.canControl && !this.isSimulating && !this.isStriking) {
+      e.preventDefault();
+      this.isSpaceCharging = true;
+      this.isPullingCue = true;
+      this.spaceChargeDir = 1;
+      this.pullPower = 0.04;
+      this.updateAimVisuals();
+      this.callbacks.onPullPowerChange?.(this.pullPower, true);
+      return;
+    }
     this.keysDown.add(e.key);
   };
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.keysDown.delete(e.key);
+    if (e.code === 'Space' && this.isSpaceCharging) {
+      this.isSpaceCharging = false;
+      this.releaseManualPull();
+    }
   };
 
   private onContextMenu = (e: MouseEvent) => {
@@ -1410,6 +1731,7 @@ export class BilliardsScene {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.composer?.setSize(width, height);
   };
 
   private onContextLost = (e: Event) => {
@@ -1458,14 +1780,43 @@ export class BilliardsScene {
       if (this.disposed) return;
       const dt = Math.min(0.05, this.clock.getDelta() || 0.016);
 
-      // Keyboard aim rotation (ArrowLeft/ArrowRight or A/D; Shift or Mira Fina = ultra-fine)
+      // Keyboard aim rotation (ArrowLeft/ArrowRight or A/D or Q/E; Shift or Mira Fina = ultra-fine)
       if (this.canControl && !this.isSimulating && !this.isStriking) {
-        const left = this.keysDown.has('ArrowLeft') || this.keysDown.has('a') || this.keysDown.has('A');
-        const right = this.keysDown.has('ArrowRight') || this.keysDown.has('d') || this.keysDown.has('D');
+        const left =
+          this.keysDown.has('ArrowLeft') ||
+          this.keysDown.has('a') ||
+          this.keysDown.has('A') ||
+          this.keysDown.has('q') ||
+          this.keysDown.has('Q');
+        const right =
+          this.keysDown.has('ArrowRight') ||
+          this.keysDown.has('d') ||
+          this.keysDown.has('D') ||
+          this.keysDown.has('e') ||
+          this.keysDown.has('E');
         if (left !== right) {
-          const speed = this.keysDown.has('Shift') || this.precisionAim ? 0.16 : 1.45;
+          const fine = this.keysDown.has('Shift') || this.precisionAim;
+          const speed = fine ? 0.08 : 0.45 * (this.lastAimHitsLegalBall ? 0.45 : 1.0);
           this.aimAngle += (right ? 1 : -1) * speed * dt;
           this.updateAimVisuals();
+          const now = performance.now();
+          if (now - this.lastAimBroadcast > 60) {
+            this.lastAimBroadcast = now;
+            this.callbacks.onAimChanged?.(this.aimAngle);
+          }
+        }
+
+        if (this.isSpaceCharging) {
+          this.pullPower += this.spaceChargeDir * dt * 0.78;
+          if (this.pullPower >= 1) {
+            this.pullPower = 1;
+            this.spaceChargeDir = -1;
+          } else if (this.pullPower <= 0.08) {
+            this.pullPower = 0.08;
+            this.spaceChargeDir = 1;
+          }
+          this.updateAimVisuals();
+          this.callbacks.onPullPowerChange?.(this.pullPower, true);
         }
       }
 
@@ -1493,16 +1844,44 @@ export class BilliardsScene {
           this.tracker,
           {
             onBallCollision: (imp, cx, cz) => {
-              audioEngine.playBallCollision(imp);
+              audioEngine.playBallCollision(imp, cx);
               if (imp > 0.25) {
                 this.spawnImpactRipple(cx, cz, 0xfef08a);
               }
+              if (imp > 0.42) {
+                this.spawnBurstParticles(
+                  cx,
+                  BALL_RADIUS,
+                  cz,
+                  Math.min(10, Math.round(imp * 2.5)),
+                  1.0,
+                  0.88,
+                  0.45,
+                  0.48,
+                  0.34,
+                  0.42,
+                );
+              }
             },
-            onCushionHit: (spd) => audioEngine.playCushionHit(spd),
-            onPocketDrop: (_ballId, pocketId) => {
-              audioEngine.playPocketDrop();
+            onCushionHit: (spd, cx) => audioEngine.playCushionHit(spd, cx),
+            onPocketDrop: (ballId, pocketId) => {
               const p = POCKETS[pocketId];
-              if (p) this.spawnImpactRipple(p.x, p.z, 0x10b981);
+              audioEngine.playPocketDrop(ballId, p ? p.x : 0);
+              if (p) {
+                this.spawnImpactRipple(p.x, p.z, 0x10b981);
+                this.spawnBurstParticles(
+                  p.x,
+                  0.015,
+                  p.z,
+                  12,
+                  ballId === 8 ? 1.0 : 0.22,
+                  ballId === 8 ? 0.84 : 0.95,
+                  ballId === 8 ? 0.35 : 0.62,
+                  0.42,
+                  0.58,
+                  0.55,
+                );
+              }
             },
           },
         );
@@ -1515,6 +1894,8 @@ export class BilliardsScene {
           this.updateAimVisuals();
         }
       }
+
+      this.updateParticles(dt);
 
       // Animate collision ripples
       for (let i = this.impactRipples.length - 1; i >= 0; i--) {
@@ -1541,8 +1922,17 @@ export class BilliardsScene {
         });
       }
 
+      if (this.pocketTargetRing.visible) {
+        const pMat = this.pocketTargetRing.material as THREE.MeshBasicMaterial;
+        pMat.opacity = 0.68 + Math.sin(performance.now() * 0.008) * 0.26;
+      }
+
       this.updateCamera(dt);
-      this.renderer.render(this.scene, this.camera);
+      if (this.composer) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
 
       if (this.isSoftwareGl) {
         this.afterDraw(tick);
@@ -1583,6 +1973,7 @@ export class BilliardsScene {
     this.impactRipples = [];
 
     this.controls.dispose();
+    this.composer?.dispose();
     this.disposableGeometries.forEach((g) => g.dispose());
     this.disposableMaterials.forEach((m) => m.dispose());
     this.disposableTextures.forEach((t) => t.dispose());
