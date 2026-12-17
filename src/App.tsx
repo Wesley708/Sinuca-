@@ -5,6 +5,7 @@ import {
   ACHIEVEMENTS_CATALOG,
   CUE_CATALOG,
   DAILY_REWARD_AMOUNTS,
+  ROOM_THEMES,
   TABLE_CATALOG,
   calculateEloDelta,
   getCampaignStage,
@@ -34,12 +35,14 @@ import {
   TournamentsView,
 } from './components/LobbyViews';
 import { MatchArena, type MatchResultSummary } from './components/MatchArena';
+import { PreMatchModal, type PendingMatchLaunch } from './components/PreMatchModal';
 import { multiplayerClient } from './services/multiplayer';
 import type {
   GameMode,
   MatchRecord,
   MultiplayerRoomState,
   PlayerProfile,
+  RoomThemeId,
   TournamentEntry,
   UserPreferences,
   WeeklyTournament,
@@ -48,6 +51,26 @@ import type {
 type NavSection = 'jogar' | 'torneios' | 'personalizar' | 'classificacao';
 
 const LOCAL_GUEST_KEY = 'sinuca_royale_guest_profile_v1';
+const LOCAL_ROOM_THEME_KEY = 'sinuca_royale_room_theme_v6';
+
+function loadSavedRoomTheme(): RoomThemeId {
+  try {
+    const raw = localStorage.getItem(LOCAL_ROOM_THEME_KEY);
+    if (
+      raw === 'wild_west_saloon' ||
+      raw === 'japanese_izakaya' ||
+      raw === 'neon_retro' ||
+      raw === 'brazilian_boteco' ||
+      raw === 'irish_pub' ||
+      raw === 'classic_club'
+    ) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return 'wild_west_saloon';
+}
 
 function createDefaultGuestProfile(): PlayerProfile {
   try {
@@ -100,6 +123,7 @@ export default function App() {
     musicVolume: 0.35,
     voiceAutoJoin: false,
   });
+  const [roomTheme, setRoomTheme] = useState<RoomThemeId>(() => loadSavedRoomTheme());
 
   const [section, setSection] = useState<NavSection>('jogar');
   const [leaderboard, setLeaderboard] = useState<PlayerProfile[]>([]);
@@ -114,7 +138,9 @@ export default function App() {
     mode: GameMode;
     room: MultiplayerRoomState | null;
     campaignStageNumber?: number;
+    tableIdOverride?: string;
   } | null>(null);
+  const [pendingLaunch, setPendingLaunch] = useState<PendingMatchLaunch | null>(null);
 
   const [toast, setToast] = useState<{ title: string; subtitle: string } | null>(null);
 
@@ -156,11 +182,13 @@ export default function App() {
         setActiveRoom(room);
         if (room.status === 'playing') {
           setWaitingQueueMode(null);
+          setPendingLaunch(null);
           setActiveMatch({ mode: room.mode, room });
         }
       },
       onRoomStarted: (room) => {
         setWaitingQueueMode(null);
+        setPendingLaunch(null);
         setActiveRoom(room);
         setActiveMatch({ mode: room.mode, room });
       },
@@ -342,6 +370,57 @@ export default function App() {
     await persistProfile({ ...profile, equippedTableId: tableId });
   };
 
+  const handleSelectRoomTheme = (nextTheme: RoomThemeId, silent = false) => {
+    setRoomTheme(nextTheme);
+    try {
+      localStorage.setItem(LOCAL_ROOM_THEME_KEY, nextTheme);
+    } catch {
+      // Ignore storage error
+    }
+    if (!silent) {
+      const label = ROOM_THEMES.find((t) => t.id === nextTheme)?.name ?? 'Bar';
+      showToast('Ambiente do Bar', `${label} selecionado!`);
+    }
+  };
+
+  const handleConfirmPendingLaunch = (options?: { tableIdOverride?: string }) => {
+    if (!pendingLaunch) return;
+    const launch = pendingLaunch;
+    setPendingLaunch(null);
+    audioEngine.unlock();
+
+    switch (launch.kind) {
+      case 'campaign':
+        if (prefs.musicVolume > 0) audioEngine.startAmbientMusic();
+        setActiveMatch({
+          mode: 'campaign',
+          room: null,
+          campaignStageNumber: launch.stageNumber,
+          tableIdOverride: options?.tableIdOverride,
+        });
+        break;
+      case 'bot':
+        if (prefs.musicVolume > 0) audioEngine.startAmbientMusic();
+        setActiveMatch({ mode: launch.mode, room: null });
+        break;
+      case 'tournament':
+        if (prefs.musicVolume > 0) audioEngine.startAmbientMusic();
+        setActiveMatch({ mode: 'tournament', room: null });
+        break;
+      case 'queue':
+        multiplayerClient.joinQueue(profile, launch.mode);
+        break;
+      case 'create_room':
+        multiplayerClient.createRoom(profile, launch.mode, launch.isPrivate);
+        break;
+      case 'join_room':
+        multiplayerClient.joinRoom(profile, launch.code);
+        break;
+      case 'edit_only':
+        break;
+    }
+  };
+
   const handleJoinTournament = async () => {
     if (!user || !tournament) {
       showToast('Login necessário', 'Entre com sua conta Google para disputar a Copa Semanal.');
@@ -445,9 +524,21 @@ export default function App() {
         prefs={prefs}
         mode={activeMatch.mode}
         room={activeMatch.room}
+        roomTheme={roomTheme}
+        tableIdOverride={activeMatch.tableIdOverride}
         campaignStage={activeCampaignStage}
         onAdvanceCampaignStage={(nextStageNumber) => {
-          setActiveMatch({ mode: 'campaign', room: null, campaignStageNumber: nextStageNumber });
+          const keepTable =
+            activeMatch.tableIdOverride &&
+            profile.unlockedTableIds.includes(activeMatch.tableIdOverride)
+              ? activeMatch.tableIdOverride
+              : undefined;
+          setActiveMatch({
+            mode: 'campaign',
+            room: null,
+            campaignStageNumber: nextStageNumber,
+            tableIdOverride: keepTable,
+          });
         }}
         onUpdatePrefs={handleUpdatePrefs}
         onMatchFinished={(res) => void handleMatchFinished(res)}
@@ -549,34 +640,34 @@ export default function App() {
         {section === 'jogar' && (
           <PlayView
             profile={profile}
+            roomTheme={roomTheme}
             wsConnected={wsConnected}
             waitingQueueMode={waitingQueueMode}
             activeRoom={activeRoom}
             onStartBotMatch={(mode) => {
               audioEngine.unlock();
-              if (prefs.musicVolume > 0) audioEngine.startAmbientMusic();
-              setActiveMatch({ mode, room: null });
+              setPendingLaunch({ kind: 'bot', mode });
             }}
             onStartCampaignStage={(stageNumber) => {
               audioEngine.unlock();
-              if (prefs.musicVolume > 0) audioEngine.startAmbientMusic();
-              setActiveMatch({
-                mode: 'campaign',
-                room: null,
-                campaignStageNumber: stageNumber,
-              });
+              setPendingLaunch({ kind: 'campaign', stageNumber });
             }}
             onCreateOnlineRoom={(mode, isPrivate) => {
               audioEngine.unlock();
-              multiplayerClient.createRoom(profile, mode, isPrivate);
+              setPendingLaunch({ kind: 'create_room', mode, isPrivate });
             }}
-            onJoinOnlineRoom={(code) => {
+            onJoinOnlineRoom={(code, meta) => {
               audioEngine.unlock();
-              multiplayerClient.joinRoom(profile, code);
+              setPendingLaunch({
+                kind: 'join_room',
+                code,
+                hostName: meta?.hostName,
+                hostTableId: meta?.hostTableId,
+              });
             }}
             onJoinQueue={(mode) => {
               audioEngine.unlock();
-              multiplayerClient.joinQueue(profile, mode);
+              setPendingLaunch({ kind: 'queue', mode });
             }}
             onLeaveQueue={() => multiplayerClient.leaveQueue()}
             onLeaveRoom={() => {
@@ -584,6 +675,9 @@ export default function App() {
               setActiveRoom(null);
             }}
             onClaimDailyReward={() => void handleClaimDailyReward()}
+            onOpenLoadout={(initialTab) => {
+              setPendingLaunch({ kind: 'edit_only', initialTab });
+            }}
           />
         )}
 
@@ -595,8 +689,7 @@ export default function App() {
             onJoinTournament={() => void handleJoinTournament()}
             onPlayTournamentMatch={() => {
               audioEngine.unlock();
-              if (prefs.musicVolume > 0) audioEngine.startAmbientMusic();
-              setActiveMatch({ mode: 'tournament', room: null });
+              setPendingLaunch({ kind: 'tournament' });
             }}
           />
         )}
@@ -605,10 +698,12 @@ export default function App() {
           <CustomizeView
             profile={profile}
             prefs={prefs}
+            roomTheme={roomTheme}
             onUnlockCue={(id) => void handleUnlockCue(id)}
             onEquipCue={(id) => void handleEquipCue(id)}
             onUnlockTable={(id) => void handleUnlockTable(id)}
             onEquipTable={(id) => void handleEquipTable(id)}
+            onSelectRoomTheme={handleSelectRoomTheme}
             onUpdatePrefs={(next) => void handleUpdatePrefs(next)}
           />
         )}
@@ -621,6 +716,21 @@ export default function App() {
           />
         )}
       </main>
+
+      {pendingLaunch && (
+        <PreMatchModal
+          launch={pendingLaunch}
+          profile={profile}
+          roomTheme={roomTheme}
+          onSelectRoomTheme={(id) => handleSelectRoomTheme(id, true)}
+          onEquipTable={(id) => void handleEquipTable(id)}
+          onUnlockTable={(id) => void handleUnlockTable(id)}
+          onEquipCue={(id) => void handleEquipCue(id)}
+          onUnlockCue={(id) => void handleUnlockCue(id)}
+          onConfirm={handleConfirmPendingLaunch}
+          onClose={() => setPendingLaunch(null)}
+        />
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 bg-[#141A22] border border-[#D4A843]/50 rounded-xl px-4 py-3 flex items-center gap-3 shadow-xl max-w-sm">

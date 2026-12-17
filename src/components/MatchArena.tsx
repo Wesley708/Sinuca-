@@ -31,6 +31,7 @@ import type {
   GameMode,
   MultiplayerRoomState,
   PlayerProfile,
+  RoomThemeId,
   UserPreferences,
 } from '../types/game';
 
@@ -53,6 +54,8 @@ interface MatchArenaProps {
   prefs: UserPreferences;
   mode: GameMode;
   room: MultiplayerRoomState | null;
+  roomTheme?: RoomThemeId;
+  tableIdOverride?: string;
   campaignStage?: CampaignStage | null;
   onAdvanceCampaignStage?: (nextStageNumber: number) => void;
   onUpdatePrefs: (next: UserPreferences) => void;
@@ -65,6 +68,8 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   prefs,
   mode,
   room: initialRoom,
+  roomTheme = 'wild_west_saloon',
+  tableIdOverride,
   campaignStage,
   onAdvanceCampaignStage,
   onUpdatePrefs,
@@ -103,6 +108,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
 
   const activeTable = getTableById(
     room?.tableId ||
+      tableIdOverride ||
       (mode === 'campaign' && campaignStage ? campaignStage.tableId : profile.equippedTableId),
   );
   const activeCue = getCueById(profile.equippedCueId);
@@ -124,6 +130,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   );
   const [isShotInProgress, setIsShotInProgress] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('dynamic');
+  const [isPeeking, setIsPeeking] = useState(false);
   const [precisionAim, setPrecisionAim] = useState(false);
   const [pullPreview, setPullPreview] = useState<{ power: number; active: boolean }>({
     power: 0,
@@ -211,6 +218,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
       },
       onShotStart: (angle, shotPower, sx, sy) => {
         setIsShotInProgress(true);
+        setIsPeeking(false);
         setPullPreview({ power: 0, active: false });
         if (Math.hypot(sx, sy) > 0.45) {
           stateRef.current.usedSpinShot = true;
@@ -330,6 +338,14 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           audioEngine.playTurnReady();
         }
 
+        if (nextMyGroup) {
+          const ownIds =
+            nextMyGroup === 'solid' ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15];
+          const nextRemCount = ownIds.filter((id) => rem.includes(id)).length;
+          scene.setPlayableGroup(nextMyGroup, nextRemCount);
+        } else {
+          scene.setPlayableGroup(null, 7);
+        }
         scene.setTurnState(nextIsMyTurn, nextIsMyTurn && nextBallInHand, false);
 
         if (st.room) {
@@ -348,10 +364,14 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           });
         }
       },
+      onCameraPresetChange: (next) => {
+        setCameraPreset(next);
+        setIsPeeking(false);
+      },
       onContextLost: () => {
         setContextLost(true);
       },
-    });
+    }, roomTheme);
 
     scene.setTurnState(isMyTurn, false, true);
     sceneRef.current = scene;
@@ -456,8 +476,20 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
         setIsBreakShot(false);
 
         const oppUid = nextRoom.players.find((p) => p.uid !== profile.uid)?.uid || '';
-        setMyGroup(nextRoom.playerGroups[profile.uid] || null);
+        const nextMyOnlineGroup = nextRoom.playerGroups[profile.uid] || null;
+        setMyGroup(nextMyOnlineGroup);
         setOppGroup(nextRoom.playerGroups[oppUid] || null);
+        if (nextMyOnlineGroup && nextRoom.balls) {
+          const ownIds =
+            nextMyOnlineGroup === 'solid' ? [1, 2, 3, 4, 5, 6, 7] : [9, 10, 11, 12, 13, 14, 15];
+          const remOnline = nextRoom.balls.filter((b) => b.id !== 0 && !b.potted).map((b) => b.id);
+          sceneRef.current?.setPlayableGroup(
+            nextMyOnlineGroup,
+            ownIds.filter((id) => remOnline.includes(id)).length,
+          );
+        } else if (!nextMyOnlineGroup) {
+          sceneRef.current?.setPlayableGroup(null, 7);
+        }
         sceneRef.current?.setTurnState(myTurnNow, myTurnNow && bihNow, false);
 
         if (summary) setStatusBanner(summary);
@@ -493,10 +525,16 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   }, [isOnline]);
 
   const cycleCamera = () => {
-    const order: CameraPreset[] = ['dynamic', 'overhead', 'free'];
+    const order: CameraPreset[] = ['dynamic', 'low', 'overhead', 'free'];
     const next = order[(order.indexOf(cameraPreset) + 1) % order.length];
     setCameraPreset(next);
+    setIsPeeking(false);
     sceneRef.current?.setCameraPreset(next);
+  };
+
+  const setPeekActive = (active: boolean) => {
+    setIsPeeking(active);
+    sceneRef.current?.setCameraPeek(active);
   };
 
   const handleSpinPadPointer = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -603,7 +641,13 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
   };
 
   const cameraLabel =
-    cameraPreset === 'dynamic' ? 'Seguir' : cameraPreset === 'overhead' ? 'Topo' : 'Livre';
+    cameraPreset === 'dynamic'
+      ? 'Auto'
+      : cameraPreset === 'low'
+        ? 'Baixa'
+        : cameraPreset === 'overhead'
+          ? 'Topo'
+          : 'Livre';
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0B0E11] select-none">
@@ -658,7 +702,7 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
           <button
             type="button"
             onClick={cycleCamera}
-            title="Alternar câmera (Seguir / Topo / Livre)"
+            title="Alternar câmera (C): Auto / Baixa / Topo / Livre · W/S ou pinça ajusta ângulo"
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-200 hover:bg-white/10 transition-colors whitespace-nowrap"
           >
             <Camera className="w-3.5 h-3.5 text-[#D4A843]" />
@@ -878,6 +922,291 @@ export const MatchArena: React.FC<MatchArenaProps> = ({
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Quick Hold-to-Peek Tactical View / Free Camera Recenter */}
+      {!isShotInProgress && !matchResult && (cameraPreset === 'dynamic' || cameraPreset === 'low') && (
+        <div className="fixed bottom-4 right-4 z-10">
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setPeekActive(true);
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              setPeekActive(false);
+            }}
+            onPointerCancel={() => setPeekActive(false)}
+            onLostPointerCapture={() => setPeekActive(false)}
+            onContextMenu={(e) => e.preventDefault()}
+            title="Segure para ver a mesa por cima (V)"
+            aria-label="Segure para ver a mesa por cima"
+            aria-pressed={isPeeking}
+            className={`group relative w-24 h-24 sm:w-[104px] sm:h-[104px] p-[3.5px] rounded-full cursor-pointer touch-none select-none transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE48A] ${
+              isPeeking
+                ? 'scale-95 bg-gradient-to-b from-[#FFF6CC] via-[#F7CE54] to-[#A87410] shadow-[0_3px_14px_rgba(0,0,0,0.8),0_0_34px_rgba(255,217,92,0.9)]'
+                : 'bg-gradient-to-b from-[#FFE68F] via-[#D9A736] to-[#78530E] shadow-[0_10px_26px_rgba(0,0,0,0.72),0_0_22px_rgba(234,179,8,0.42)] hover:scale-105 hover:brightness-110 hover:shadow-[0_12px_30px_rgba(0,0,0,0.78),0_0_30px_rgba(250,204,21,0.68)]'
+            }`}
+          >
+            <span
+              className={`relative w-full h-full rounded-full overflow-hidden flex items-center justify-center ring-1 ring-inset transition-all duration-150 ${
+                isPeeking
+                  ? 'bg-[radial-gradient(circle_at_50%_20%,#6B5016_0%,#1D342E_52%,#0B1514_100%)] ring-[#FFF2B2]/75'
+                  : 'bg-[radial-gradient(circle_at_50%_18%,#4A3A18_0%,#1A2730_52%,#0A1116_100%)] ring-[#FFE07D]/45'
+              }`}
+            >
+              {/* Soft upper glass dome sheen */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-2 inset-x-2 h-11 rounded-full bg-gradient-to-b from-white/25 via-white/6 to-transparent"
+              />
+              {/* Subtle warm rim bounce at bottom */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-1 inset-x-6 h-3 rounded-full bg-[#F5C542]/20 blur-[4px]"
+              />
+
+              <svg
+                viewBox="0 0 80 80"
+                fill="none"
+                className="relative w-full h-full"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient id="peek-gold" x1="40" y1="6" x2="40" y2="70" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#FFF5C0" />
+                    <stop offset="48%" stopColor="#F4C444" />
+                    <stop offset="100%" stopColor="#A66E12" />
+                  </linearGradient>
+                  <linearGradient id="peek-brass" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#FFF1A8" />
+                    <stop offset="55%" stopColor="#E6B235" />
+                    <stop offset="100%" stopColor="#8F5D0D" />
+                  </linearGradient>
+                  <linearGradient id="peek-rail" x1="40" y1="36" x2="40" y2="66" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#C97834" />
+                    <stop offset="45%" stopColor="#8C4716" />
+                    <stop offset="100%" stopColor="#4F2408" />
+                  </linearGradient>
+                  <radialGradient id="peek-felt" cx="50%" cy="42%" r="68%">
+                    <stop offset="0%" stopColor={isPeeking ? '#4FF09D' : '#32DF86'} />
+                    <stop offset="58%" stopColor={isPeeking ? '#19C96F' : '#12B561'} />
+                    <stop offset="100%" stopColor={isPeeking ? '#0B8546' : '#08703A'} />
+                  </radialGradient>
+                  <linearGradient id="peek-beam" x1="40" y1="20" x2="40" y2="48" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#FFE98A" stopOpacity={isPeeking ? '0.68' : '0.46'} />
+                    <stop offset="100%" stopColor="#FFE98A" stopOpacity="0.04" />
+                  </linearGradient>
+                  <radialGradient id="peek-eye-glow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stopColor="#FFE885" stopOpacity={isPeeking ? '0.65' : '0.38'} />
+                    <stop offset="100%" stopColor="#FFE885" stopOpacity="0" />
+                  </radialGradient>
+                  <radialGradient id="peek-sclera" cx="50%" cy="38%" r="62%">
+                    <stop offset="0%" stopColor="#FFFFFF" />
+                    <stop offset="72%" stopColor="#FFF7DE" />
+                    <stop offset="100%" stopColor="#E6D2A2" />
+                  </radialGradient>
+                  <radialGradient id="peek-iris" cx="46%" cy="42%" r="58%">
+                    <stop offset="0%" stopColor="#FFF2A8" />
+                    <stop offset="52%" stopColor="#F5B418" />
+                    <stop offset="100%" stopColor="#945006" />
+                  </radialGradient>
+                  <radialGradient id="peek-ball-white" cx="35%" cy="30%" r="68%">
+                    <stop offset="0%" stopColor="#FFFFFF" />
+                    <stop offset="68%" stopColor="#F1F5F9" />
+                    <stop offset="100%" stopColor="#94A3B8" />
+                  </radialGradient>
+                  <radialGradient id="peek-ball-yellow" cx="35%" cy="30%" r="68%">
+                    <stop offset="0%" stopColor="#FEF9C3" />
+                    <stop offset="52%" stopColor="#FACC15" />
+                    <stop offset="100%" stopColor="#B45309" />
+                  </radialGradient>
+                  <radialGradient id="peek-ball-red" cx="35%" cy="30%" r="68%">
+                    <stop offset="0%" stopColor="#FECACA" />
+                    <stop offset="50%" stopColor="#EF4444" />
+                    <stop offset="100%" stopColor="#991B1B" />
+                  </radialGradient>
+                  <radialGradient id="peek-ball-blue" cx="35%" cy="30%" r="68%">
+                    <stop offset="0%" stopColor="#BFDBFE" />
+                    <stop offset="50%" stopColor="#3B82F6" />
+                    <stop offset="100%" stopColor="#1E3A8A" />
+                  </radialGradient>
+                  <clipPath id="peek-table-clip">
+                    <rect x="13.5" y="37.5" width="53" height="26.5" rx="6" />
+                  </clipPath>
+                </defs>
+
+                {/* Warm overhead glow & projection cone down onto the table */}
+                <circle cx="40" cy="18.5" r="17.5" fill="url(#peek-eye-glow)" />
+                <polygon points="24,20.5 56,20.5 66,40 14,40" fill="url(#peek-beam)" />
+                <path
+                  d="M24 21L15 37.5M56 21L65 37.5"
+                  stroke="#FFE894"
+                  strokeWidth="1.25"
+                  strokeLinecap="round"
+                  strokeDasharray="2.2 2.4"
+                  opacity={isPeeking ? '0.85' : '0.52'}
+                />
+
+                {/* Overhead eye looking downward */}
+                <path
+                  d="M23.2 18.6C27.2 12.2 33 9.6 40 9.6C47 9.6 52.8 12.2 56.8 18.6C52.8 25 47 27.6 40 27.6C33 27.6 27.2 25 23.2 18.6Z"
+                  fill="url(#peek-sclera)"
+                  stroke="url(#peek-gold)"
+                  strokeWidth="2.4"
+                  strokeLinejoin="round"
+                />
+                {/* Upper eyelid highlight */}
+                <path
+                  d="M26 16C29.8 11.8 34.6 10.4 40 10.4C45.4 10.4 50.2 11.8 54 16"
+                  stroke="#FFFFFF"
+                  strokeWidth="1"
+                  strokeLinecap="round"
+                  opacity="0.7"
+                />
+                {/* Golden-amber iris & downward-gazing pupil */}
+                <circle cx="40" cy="19.3" r="6.1" fill="url(#peek-iris)" stroke="#7A4105" strokeWidth="0.9" />
+                <circle cx="40" cy="20.4" r="3.0" fill="#140C04" />
+                {/* Crisp specular catchlights */}
+                <circle cx="38.1" cy="17.8" r="1.5" fill="#FFFFFF" />
+                <circle cx="41.9" cy="21.2" r="0.65" fill="#FFFFFF" opacity="0.85" />
+
+                {/* Bold downward view chevron */}
+                <path
+                  d="M34.2 30.2L40 35.1L45.8 30.2"
+                  stroke="#05080B"
+                  strokeWidth="4.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity="0.5"
+                />
+                <path
+                  d="M34.2 29.6L40 34.5L45.8 29.6"
+                  stroke={isPeeking ? '#FFF7CC' : '#FFE37A'}
+                  strokeWidth="2.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+
+                {/* Grounded shadow under top-down pool table */}
+                <rect x="14.5" y="40.2" width="51" height="26.2" rx="6.5" fill="#000000" opacity="0.58" />
+
+                {/* Pool table wooden rails & brass corner/side plates */}
+                <g clipPath="url(#peek-table-clip)">
+                  <rect x="13.5" y="37.5" width="53" height="26.5" rx="6" fill="url(#peek-rail)" />
+                  {/* Inner rail bevel highlight */}
+                  <rect
+                    x="15"
+                    y="39"
+                    width="50"
+                    height="23.5"
+                    rx="4.6"
+                    stroke="#F7C96E"
+                    strokeWidth="0.85"
+                    opacity="0.35"
+                  />
+                  {/* Brass corner pocket plates */}
+                  <circle cx="17.2" cy="41.2" r="4.9" fill="url(#peek-brass)" />
+                  <circle cx="62.8" cy="41.2" r="4.9" fill="url(#peek-brass)" />
+                  <circle cx="17.2" cy="60.3" r="4.9" fill="url(#peek-brass)" />
+                  <circle cx="62.8" cy="60.3" r="4.9" fill="url(#peek-brass)" />
+                  {/* Brass middle pocket plates */}
+                  <rect x="35.6" y="37.2" width="8.8" height="4.8" rx="1.6" fill="url(#peek-brass)" />
+                  <rect x="35.6" y="59.5" width="8.8" height="4.8" rx="1.6" fill="url(#peek-brass)" />
+                </g>
+
+                {/* Luminous outer gold rail trim */}
+                <rect
+                  x="13.5"
+                  y="37.5"
+                  width="53"
+                  height="26.5"
+                  rx="6"
+                  stroke="url(#peek-gold)"
+                  strokeWidth="2.1"
+                />
+
+                {/* Ivory-gold rail diamond sights */}
+                <circle cx="29" cy="39.6" r="0.85" fill="#FEF08A" />
+                <circle cx="51" cy="39.6" r="0.85" fill="#FEF08A" />
+                <circle cx="29" cy="61.9" r="0.85" fill="#FEF08A" />
+                <circle cx="51" cy="61.9" r="0.85" fill="#FEF08A" />
+                <circle cx="15.7" cy="50.75" r="0.85" fill="#FEF08A" />
+                <circle cx="64.3" cy="50.75" r="0.85" fill="#FEF08A" />
+
+                {/* Illuminated emerald billiard felt */}
+                <rect
+                  x="18"
+                  y="41.8"
+                  width="44"
+                  height="17.9"
+                  rx="2.1"
+                  fill="url(#peek-felt)"
+                  stroke="#044723"
+                  strokeWidth="1.2"
+                />
+
+                {/* Subtle head string & foot spot */}
+                <line x1="27.5" y1="42.5" x2="27.5" y2="59" stroke="#FFFFFF" strokeWidth="0.75" opacity="0.26" />
+                <circle cx="52.5" cy="50.75" r="0.8" fill="#FFFFFF" opacity="0.3" />
+
+                {/* 6 deep pockets */}
+                <circle cx="18.3" cy="42.1" r="2.65" fill="#06090C" />
+                <circle cx="61.7" cy="42.1" r="2.65" fill="#06090C" />
+                <circle cx="18.3" cy="59.4" r="2.65" fill="#06090C" />
+                <circle cx="61.7" cy="59.4" r="2.65" fill="#06090C" />
+                <circle cx="40" cy="41.2" r="2.4" fill="#06090C" />
+                <circle cx="40" cy="60.3" r="2.4" fill="#06090C" />
+
+                {/* Faint tactical aim sightline */}
+                <line
+                  x1="30.2"
+                  y1="51.1"
+                  x2="43.5"
+                  y2="48.5"
+                  stroke="#FFFFFF"
+                  strokeWidth="1.1"
+                  strokeLinecap="round"
+                  strokeDasharray="1.9 2.1"
+                  opacity="0.58"
+                />
+
+                {/* 3D-shaded billiard balls with grounded shadows & glossy highlights */}
+                <circle cx="28.1" cy="52.6" r="2.6" fill="#022C16" opacity="0.5" />
+                <circle cx="27.5" cy="51.6" r="2.8" fill="url(#peek-ball-white)" />
+                <circle cx="26.5" cy="50.5" r="0.85" fill="#FFFFFF" />
+
+                <circle cx="46.8" cy="49.0" r="2.55" fill="#022C16" opacity="0.5" />
+                <circle cx="46.2" cy="48.0" r="2.7" fill="url(#peek-ball-yellow)" />
+                <circle cx="45.2" cy="46.9" r="0.8" fill="#FFFFFF" />
+
+                <circle cx="53.2" cy="54.8" r="2.55" fill="#022C16" opacity="0.5" />
+                <circle cx="52.6" cy="53.8" r="2.7" fill="url(#peek-ball-red)" />
+                <circle cx="51.6" cy="52.7" r="0.8" fill="#FFFFFF" />
+
+                <circle cx="55.0" cy="47.8" r="2.45" fill="#022C16" opacity="0.5" />
+                <circle cx="54.4" cy="46.8" r="2.6" fill="url(#peek-ball-blue)" />
+                <circle cx="53.5" cy="45.8" r="0.75" fill="#FFFFFF" />
+              </svg>
+            </span>
+          </button>
+        </div>
+      )}
+
+      {!matchResult && cameraPreset === 'free' && (
+        <div className="fixed bottom-4 right-4 z-10">
+          <button
+            type="button"
+            onClick={() => sceneRef.current?.resetCameraView()}
+            title="Centralizar câmera livre (R)"
+            className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0B0E11]/82 border border-white/10 text-xs font-medium text-slate-200 hover:bg-[#141A22] hover:text-white shadow-xl transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-[#D4A843]" />
+            <span>Centralizar</span>
+          </button>
         </div>
       )}
 

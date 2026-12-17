@@ -1,4 +1,11 @@
-import type { AchievementSpec, CampaignStage, CueSpec, RankTier, TableSpec } from '../types/game';
+import type {
+  AchievementSpec,
+  CampaignStage,
+  CueSpec,
+  RankTier,
+  RoomThemeSpec,
+  TableSpec,
+} from '../types/game';
 
 export const CUE_CATALOG: CueSpec[] = [
   {
@@ -156,6 +163,57 @@ export const TABLE_CATALOG: TableSpec[] = [
   },
 ];
 
+export const ROOM_THEMES: RoomThemeSpec[] = [
+  {
+    id: 'wild_west_saloon',
+    name: 'Saloon do Velho Oeste',
+    description:
+      'Madeira rústica desgastada, barris de carvalho, lustre em roda de carroça com luz âmbar, portas vai-e-vem e um piano vertical honky-tonk de saloon.',
+    swatches: ['#6B4423', '#3E2513', '#B87333', '#D9A05B'],
+    ambientColor: '#150D07',
+  },
+  {
+    id: 'japanese_izakaya',
+    name: 'Bar Japonês (Izakaya)',
+    description:
+      'Ripado de madeira, painéis shoji com luz difusa, lanternas vermelhas e amarelas, bambus minimalistas e um altar com elmo samurai kabuto e par de katanas.',
+    swatches: ['#8B5A2B', '#F4E4C1', '#B8231E', '#E8A838'],
+    ambientColor: '#120D09',
+  },
+  {
+    id: 'neon_retro',
+    name: 'Bar Neon Retrô',
+    description:
+      'Clima anos 80 escuro, piso xadrez reflexivo, faixas neon em ciano, rosa e roxo, banquetas cromadas e uma jukebox clássica cromada iluminada.',
+    swatches: ['#090614', '#00F0FF', '#FF2BD6', '#A855F7'],
+    ambientColor: '#070512',
+  },
+  {
+    id: 'irish_pub',
+    name: 'Pub Irlandês',
+    description:
+      'Madeira escura, paredes verde-musgo, sofá de couro marrom, torneiras de chope em latão e uma harpa celta dourada sobre pedestal de veludo esmeralda.',
+    swatches: ['#3A1E10', '#2B4A34', '#66361B', '#D9A944'],
+    ambientColor: '#160E08',
+  },
+  {
+    id: 'brazilian_boteco',
+    name: 'Boteco Brasileiro',
+    description:
+      'Tijolinho à vista, meia-parede de azulejo, ladrilho hidráulico, balcão de madeira, lustre verde e um cantinho da roda de samba com violão e pandeiro.',
+    swatches: ['#9E4431', '#EAE4D5', '#0D6B3B', '#D49B1A'],
+    ambientColor: '#1A130D',
+  },
+  {
+    id: 'classic_club',
+    name: 'Clube Clássico',
+    description:
+      'Salão noturno tradicional com boiserie em nogueira, paredes azul-ardósia e um globo terrestre antigo em suporte de mogno e latão.',
+    swatches: ['#24160F', '#121922', '#451A19', '#C99F44'],
+    ambientColor: '#0A0D12',
+  },
+];
+
 export const ACHIEVEMENTS_CATALOG: AchievementSpec[] = [
   {
     id: 'ach_first_win',
@@ -257,7 +315,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Lucas Novato',
     opponentTitle: 'Amador',
     opponentElo: 800,
-    skillLevel: 0.16,
+    skillLevel: 0.22,
     tableId: 'table_emerald_club',
     rewardCoins: 150,
     description: 'Tacadas simples e mira imprecisa para abrir o circuito.',
@@ -268,7 +326,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Bia Carteira',
     opponentTitle: 'Casual',
     opponentElo: 920,
-    skillLevel: 0.25,
+    skillLevel: 0.32,
     tableId: 'table_emerald_club',
     rewardCoins: 190,
     description: 'Acerta bolas fáceis, mas ainda erra cortes abertos.',
@@ -279,7 +337,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Marcos Tabela',
     opponentTitle: 'Frequentador',
     opponentElo: 1050,
-    skillLevel: 0.35,
+    skillLevel: 0.42,
     tableId: 'table_burgundy_lounge',
     rewardCoins: 230,
     description: 'Já aproveita bem bolas alinhadas no Salão Bordô.',
@@ -290,7 +348,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Seu Geraldo',
     opponentTitle: 'Veterano',
     opponentElo: 1180,
-    skillLevel: 0.45,
+    skillLevel: 0.52,
     tableId: 'table_burgundy_lounge',
     rewardCoins: 280,
     description: 'Experiente e paciente, começa a controlar a força.',
@@ -301,7 +359,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Camila Fina',
     opponentTitle: 'Competidora',
     opponentElo: 1320,
-    skillLevel: 0.55,
+    skillLevel: 0.62,
     tableId: 'table_royal_navy',
     rewardCoins: 340,
     description: 'Boa visão de corte e posicionamento na mesa azul.',
@@ -312,7 +370,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Rafael Precisão',
     opponentTitle: 'Profissional',
     opponentElo: 1460,
-    skillLevel: 0.65,
+    skillLevel: 0.71,
     tableId: 'table_royal_navy',
     rewardCoins: 400,
     description: 'Emenda sequências e castiga erros com bola na mão.',
@@ -323,7 +381,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Vitor Efeito',
     opponentTitle: 'Especialista',
     opponentElo: 1620,
-    skillLevel: 0.74,
+    skillLevel: 0.79,
     tableId: 'table_obsidian_pro',
     rewardCoins: 480,
     description: 'Usa puxada e seguimento na rápida Arena Obsidiana.',
@@ -334,7 +392,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Helena Cirúrgica',
     opponentTitle: 'Mestre',
     opponentElo: 1790,
-    skillLevel: 0.82,
+    skillLevel: 0.86,
     tableId: 'table_obsidian_pro',
     rewardCoins: 580,
     description: 'Mira firme até em ângulos fechados e defesas táticas.',
@@ -345,7 +403,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Kadu Sniper',
     opponentTitle: 'Elite',
     opponentElo: 1980,
-    skillLevel: 0.90,
+    skillLevel: 0.93,
     tableId: 'table_emerald_gold',
     rewardCoins: 700,
     description: 'Raramente desperdiça uma abertura clara na mesa Imperial.',
@@ -356,7 +414,7 @@ export const CAMPAIGN_STAGES: CampaignStage[] = [
     opponentName: 'Mestre Arthur',
     opponentTitle: 'Campeão',
     opponentElo: 2200,
-    skillLevel: 0.97,
+    skillLevel: 0.98,
     tableId: 'table_emerald_gold',
     rewardCoins: 1000,
     description: 'Precisão cirúrgica, controle de efeito e leitura total da mesa.',

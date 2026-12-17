@@ -22,12 +22,15 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useFullscreen } from '../hooks/useFullscreen';
+import { CuePreviewSvg, RoomThemePreviewSvg, TablePreviewSvg } from './EquipmentPreviews';
+import type { LoadoutTab } from './PreMatchModal';
 import {
   ACHIEVEMENTS_CATALOG,
   CAMPAIGN_STAGES,
   CUE_CATALOG,
   DAILY_REWARD_AMOUNTS,
   RANK_TIERS,
+  ROOM_THEMES,
   TABLE_CATALOG,
   getCueById,
   getCurrentWeekInfo,
@@ -41,6 +44,7 @@ import type {
   MatchRecord,
   MultiplayerRoomState,
   PlayerProfile,
+  RoomThemeId,
   TournamentEntry,
   UserPreferences,
   WeeklyTournament,
@@ -57,23 +61,26 @@ interface PublicRoomSummary {
 
 interface PlayViewProps {
   profile: PlayerProfile;
+  roomTheme: RoomThemeId;
   wsConnected: boolean;
   waitingQueueMode: string | null;
   activeRoom: MultiplayerRoomState | null;
-  onStartBotMatch: (mode: GameMode) => void;
+  onStartBotMatch: (mode: Extract<GameMode, 'bot_easy' | 'bot_medium' | 'bot_hard'>) => void;
   onStartCampaignStage: (stageNumber: number) => void;
   onCreateOnlineRoom: (mode: 'online_ranked' | 'online_casual', isPrivate: boolean) => void;
-  onJoinOnlineRoom: (code: string) => void;
+  onJoinOnlineRoom: (code: string, meta?: { hostName?: string; hostTableId?: string }) => void;
   onJoinQueue: (mode: 'online_ranked' | 'online_casual') => void;
   onLeaveQueue: () => void;
   onLeaveRoom: () => void;
   onClaimDailyReward: () => void;
+  onOpenLoadout: (tab: LoadoutTab) => void;
 }
 
 type PlayTab = 'campaign' | 'bot' | 'online' | 'room';
 
 export const PlayView: React.FC<PlayViewProps> = ({
   profile,
+  roomTheme,
   wsConnected,
   waitingQueueMode,
   activeRoom,
@@ -85,6 +92,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
   onLeaveQueue,
   onLeaveRoom,
   onClaimDailyReward,
+  onOpenLoadout,
 }) => {
   const [playTab, setPlayTab] = useState<PlayTab>('campaign');
   const [roomCodeInput, setRoomCodeInput] = useState('');
@@ -95,6 +103,7 @@ export const PlayView: React.FC<PlayViewProps> = ({
 
   const equippedCue = getCueById(profile.equippedCueId);
   const equippedTable = getTableById(profile.equippedTableId);
+  const activeRoomTheme = ROOM_THEMES.find((t) => t.id === roomTheme) ?? ROOM_THEMES[0];
   const unlockedCampaignStage = Math.max(1, profile.campaignStage || 1);
   const activeCampaignTarget = Math.min(CAMPAIGN_STAGES.length, unlockedCampaignStage);
   const clearedCampaignCount = Math.min(CAMPAIGN_STAGES.length, unlockedCampaignStage - 1);
@@ -159,51 +168,111 @@ export const PlayView: React.FC<PlayViewProps> = ({
             </p>
           </div>
 
-          <div className="pt-5 border-t border-white/8 flex flex-wrap items-center justify-between gap-4">
-            <div className="text-xs text-slate-400">
-              <span className="text-slate-200 font-medium">{equippedCue.name}</span>
-              <span className="mx-2" aria-hidden="true">
-                ·
-              </span>
-              <span className="text-slate-200 font-medium">{equippedTable.name}</span>
-              <span className="mx-2" aria-hidden="true">
-                ·
-              </span>
-              <span className="text-[#D4A843] font-medium">
-                {campaignCompleted
-                  ? 'Campanha 10/10'
-                  : `Campanha R${activeCampaignTarget}/10`}
-              </span>
+          {/* Quick Pre-Match Equipment Picker (Bar, Mesa, Taco) */}
+          <div className="space-y-4">
+            <div className="pt-5 border-t border-white/8 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-400 font-medium">Sua configuração da partida</span>
+                <button
+                  type="button"
+                  onClick={() => onOpenLoadout('room')}
+                  className="text-[#D4A843] hover:text-[#E2B955] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A843] rounded"
+                >
+                  Alterar tudo
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onOpenLoadout('room')}
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0B0E11] border border-white/8 hover:border-[#D4A843]/60 text-left transition-colors min-w-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A843]"
+                >
+                  <RoomThemePreviewSvg
+                    theme={activeRoomTheme}
+                    className="w-10 h-8 rounded-md shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] text-slate-400 group-hover:text-[#D4A843] transition-colors">
+                      Bar
+                    </div>
+                    <div className="text-xs font-semibold text-white truncate">
+                      {activeRoomTheme.name}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenLoadout('table')}
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0B0E11] border border-white/8 hover:border-[#D4A843]/60 text-left transition-colors min-w-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A843]"
+                >
+                  <TablePreviewSvg table={equippedTable} className="w-10 h-8 rounded-md shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] text-slate-400 group-hover:text-[#D4A843] transition-colors">
+                      Mesa
+                    </div>
+                    <div className="text-xs font-semibold text-white truncate">
+                      {equippedTable.name}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenLoadout('cue')}
+                  className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#0B0E11] border border-white/8 hover:border-[#D4A843]/60 text-left transition-colors min-w-0 group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A843]"
+                >
+                  <div className="w-10 h-8 rounded-md bg-[#07090C] flex items-center px-1 shrink-0">
+                    <CuePreviewSvg cue={equippedCue} className="w-full h-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] text-slate-400 group-hover:text-[#D4A843] transition-colors">
+                      Taco
+                    </div>
+                    <div className="text-xs font-semibold text-white truncate">
+                      {equippedCue.name}
+                    </div>
+                  </div>
+                </button>
+              </div>
             </div>
 
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => void toggleFullscreen()}
-                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-white/12 text-xs font-medium text-slate-300 hover:text-white hover:bg-white/5 transition-colors whitespace-nowrap"
-                title={isFullscreen ? 'Sair da Tela Cheia' : 'Tela Cheia'}
-              >
-                {isFullscreen ? (
-                  <>
-                    <Minimize2 className="w-3.5 h-3.5 text-[#D4A843]" />
-                    Sair
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 className="w-3.5 h-3.5" />
-                    Tela Cheia
-                  </>
-                )}
-              </button>
+            <div className="pt-4 border-t border-white/8 flex flex-wrap items-center justify-between gap-4">
+              <div className="text-xs text-[#D4A843] font-medium">
+                {campaignCompleted
+                  ? 'Campanha concluída · 10/10'
+                  : `Campanha · Rodada ${activeCampaignTarget}/10`}
+              </div>
 
-              <button
-                type="button"
-                onClick={() => onStartCampaignStage(activeCampaignTarget)}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A843] text-[#0B0E11] text-sm font-semibold hover:bg-[#E2B955] transition-colors whitespace-nowrap"
-              >
-                <Play className="w-4 h-4 fill-current" />
-                {campaignCompleted ? 'Jogar Final' : `Rodada ${activeCampaignTarget}`}
-              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-white/12 text-xs font-medium text-slate-300 hover:text-white hover:bg-white/5 transition-colors whitespace-nowrap"
+                  title={isFullscreen ? 'Sair da Tela Cheia' : 'Tela Cheia'}
+                >
+                  {isFullscreen ? (
+                    <>
+                      <Minimize2 className="w-3.5 h-3.5 text-[#D4A843]" />
+                      Sair
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      Tela Cheia
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onStartCampaignStage(activeCampaignTarget)}
+                  className="flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A843] text-[#0B0E11] text-sm font-semibold hover:bg-[#E2B955] transition-colors whitespace-nowrap"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  {campaignCompleted ? 'Jogar Final' : `Rodada ${activeCampaignTarget}`}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -421,7 +490,12 @@ export const PlayView: React.FC<PlayViewProps> = ({
                           </div>
                           <button
                             type="button"
-                            onClick={() => onJoinOnlineRoom(r.roomId)}
+                            onClick={() =>
+                              onJoinOnlineRoom(r.roomId, {
+                                hostName: r.hostName,
+                                hostTableId: r.tableId,
+                              })
+                            }
                             className="px-3 py-1 rounded-md bg-[#D4A843] text-[#0B0E11] text-xs font-semibold hover:bg-[#E2B955] shrink-0"
                           >
                             Entrar
@@ -681,23 +755,27 @@ export const TournamentsView: React.FC<TournamentsViewProps> = ({
 interface CustomizeViewProps {
   profile: PlayerProfile;
   prefs: UserPreferences;
+  roomTheme: RoomThemeId;
   onUnlockCue: (cueId: string) => void;
   onEquipCue: (cueId: string) => void;
   onUnlockTable: (tableId: string) => void;
   onEquipTable: (tableId: string) => void;
+  onSelectRoomTheme: (themeId: RoomThemeId) => void;
   onUpdatePrefs: (prefs: UserPreferences) => void;
 }
 
 export const CustomizeView: React.FC<CustomizeViewProps> = ({
   profile,
   prefs,
+  roomTheme,
   onUnlockCue,
   onEquipCue,
   onUnlockTable,
   onEquipTable,
+  onSelectRoomTheme,
   onUpdatePrefs,
 }) => {
-  const [tab, setTab] = useState<'cues' | 'tables' | 'audio'>('cues');
+  const [tab, setTab] = useState<'cues' | 'tables' | 'room' | 'audio'>('cues');
 
   return (
     <div className="space-y-6">
@@ -712,6 +790,7 @@ export const CustomizeView: React.FC<CustomizeViewProps> = ({
             [
               ['cues', 'Tacos'],
               ['tables', 'Mesas'],
+              ['room', 'Bar'],
               ['audio', 'Áudio'],
             ] as const
           ).map(([id, label]) => (
@@ -894,6 +973,55 @@ export const CustomizeView: React.FC<CustomizeViewProps> = ({
                     >
                       <Coins className="w-3.5 h-3.5" />
                       Desbloquear
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {tab === 'room' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {ROOM_THEMES.map((theme) => {
+            const active = roomTheme === theme.id;
+            return (
+              <div
+                key={theme.id}
+                className={`bg-[#141A22] border rounded-2xl p-5 flex flex-col justify-between gap-4 ${
+                  active ? 'border-[#D4A843]' : 'border-white/8'
+                }`}
+              >
+                <div className="space-y-3">
+                  <div
+                    className="h-24 rounded-xl overflow-hidden grid grid-cols-4 border border-black/30"
+                    aria-hidden="true"
+                  >
+                    {theme.swatches.map((hex) => (
+                      <div key={hex} style={{ backgroundColor: hex }} />
+                    ))}
+                  </div>
+                  <div>
+                    <h3 className="text-base font-display font-semibold text-white">{theme.name}</h3>
+                    <p className="text-xs text-slate-400 mt-1 leading-relaxed">{theme.description}</p>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-white/8 flex items-center justify-between">
+                  <span className="text-xs font-mono-num text-slate-300">Liberado</span>
+                  {active ? (
+                    <span className="flex items-center gap-1 text-xs font-semibold text-[#D4A843]">
+                      <Check className="w-3.5 h-3.5" />
+                      Ativo
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onSelectRoomTheme(theme.id)}
+                      className="px-3.5 py-1.5 rounded-lg bg-white/10 text-xs font-semibold text-white hover:bg-white/15"
+                    >
+                      Selecionar
                     </button>
                   )}
                 </div>

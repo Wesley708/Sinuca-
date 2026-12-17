@@ -60,6 +60,22 @@ export interface TableSpec {
   frictionScale: number; // subtle speed difference
 }
 
+export type RoomThemeId =
+  | 'wild_west_saloon'
+  | 'japanese_izakaya'
+  | 'neon_retro'
+  | 'brazilian_boteco'
+  | 'irish_pub'
+  | 'classic_club';
+
+export interface RoomThemeSpec {
+  id: RoomThemeId;
+  name: string;
+  description: string;
+  swatches: [string, string, string, string];
+  ambientColor: string;
+}
+
 export interface AchievementSpec {
   id: string;
   title: string;
