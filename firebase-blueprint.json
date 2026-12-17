@@ -1,0 +1,341 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Public competitive player profile, rank, stats, and unlocked customization items (no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "avatarInitials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4
+        },
+        "elo": {
+          "type": "number"
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["Bronze", "Prata", "Ouro", "Platina", "Diamante", "Mestre", "Grão-Mestre"]
+        },
+        "wins": {
+          "type": "number"
+        },
+        "losses": {
+          "type": "number"
+        },
+        "streak": {
+          "type": "number"
+        },
+        "coins": {
+          "type": "number"
+        },
+        "equippedCueId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "equippedTableId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unlockedCueIds": {
+          "type": "array"
+        },
+        "unlockedTableIds": {
+          "type": "array"
+        },
+        "unlockedAchievementIds": {
+          "type": "array"
+        },
+        "dailyRewardStreak": {
+          "type": "number"
+        },
+        "lastDailyClaimDay": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "tournamentPoints": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "avatarInitials",
+        "elo",
+        "tier",
+        "wins",
+        "losses",
+        "streak",
+        "coins",
+        "equippedCueId",
+        "equippedTableId",
+        "unlockedCueIds",
+        "unlockedTableIds",
+        "unlockedAchievementIds",
+        "dailyRewardStreak",
+        "lastDailyClaimDay",
+        "tournamentPoints",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private player preferences and email isolated from public leaderboards.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "soundVolume": {
+          "type": "number"
+        },
+        "musicVolume": {
+          "type": "number"
+        },
+        "voiceAutoJoin": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "soundVolume",
+        "musicVolume",
+        "voiceAutoJoin",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WeeklyTournament": {
+      "title": "WeeklyTournament",
+      "description": "Weekly competitive tournament metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "weekKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "entryFee": {
+          "type": "number"
+        },
+        "prizePool": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed"]
+        },
+        "startsAt": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "endsAt": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "weekKey",
+        "entryFee",
+        "prizePool",
+        "status",
+        "startsAt",
+        "endsAt",
+        "createdAt"
+      ]
+    },
+    "TournamentEntry": {
+      "title": "TournamentEntry",
+      "description": "Player participation and score inside a weekly tournament.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "tournamentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "elo": {
+          "type": "number"
+        },
+        "points": {
+          "type": "number"
+        },
+        "wins": {
+          "type": "number"
+        },
+        "matchesPlayed": {
+          "type": "number"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "tournamentId",
+        "displayName",
+        "elo",
+        "points",
+        "wins",
+        "matchesPlayed",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Immutable record of a completed billiards match.",
+      "type": "object",
+      "properties": {
+        "matchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["bot_easy", "bot_medium", "bot_hard", "online_ranked", "online_casual", "tournament"]
+        },
+        "opponentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "won": {
+          "type": "boolean"
+        },
+        "eloDelta": {
+          "type": "number"
+        },
+        "ballsPotted": {
+          "type": "number"
+        },
+        "maxCombo": {
+          "type": "number"
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "matchId",
+        "ownerId",
+        "mode",
+        "opponentName",
+        "won",
+        "eloDelta",
+        "ballsPotted",
+        "maxCombo",
+        "durationSec",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Public competitive leaderboard and player customization profile."
+    },
+    "/users_private/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private user settings and email isolated from public queries."
+    },
+    "/tournaments/{tournamentId}": {
+      "schema": { "$ref": "#/entities/WeeklyTournament" },
+      "description": "Weekly tournament definitions."
+    },
+    "/tournaments/{tournamentId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/TournamentEntry" },
+      "description": "Tournament leaderboard entries per week."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Immutable match history records scoped to ownerId."
+    }
+  }
+}

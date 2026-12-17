@@ -1,0 +1,6 @@
+{
+  "name": "Sinuca Royale 3D",
+  "description": "Jogo de sinuca 3D com física realista, multiplayer online, torneios semanais, chat por voz, ranking global e customização completa de tacos e mesas.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
